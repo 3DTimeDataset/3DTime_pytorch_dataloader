@@ -43,14 +43,11 @@ By default, the extracted vectors contain the following values:
 import sys
 try:
     import Constants
-    import Logger
 except:
     sys.path.insert(0,"..")
     import Constants
-    import Logger
 import torch
 from typing import Callable, Any, Tuple
-log = Logger.Logger(writesLog=False, verbose_level=0, prints_thread_id=False)
 
 ##############################################################################################################################################################
 """
@@ -72,7 +69,7 @@ def addDeltaCoordsAndAngle(input: torch.Tensor, label: torch.Tensor, l_offset: i
     curr = result[..., :2]
     prev = torch.nn.functional.pad(curr[:, :-1], (0, 0, 1, 0))  # [B, S-1, 2] → pad front → [B, S, 2]
 
-    # Angle computation
+    # Angle computation: 0 when going straight, PI when full turn-around
     dot = (prev * curr).sum(dim=-1) # \vec{v}_i \cdot \vec{v}_{i-1}
     norm_prod = (prev.norm(dim=-1) * curr.norm(dim=-1)).clamp(min=1e-6) # \|\vec{v}_i\| \cdot \|\vec{v}_{i-1}\|
     cos_angle = (dot / norm_prod).clamp(-1.0, 1.0)
@@ -118,6 +115,24 @@ def giveTrapezValues(input: torch.Tensor, label: torch.Tensor, l_offset: int, r_
 
     return result, None
 
+def rotateAndAccelerateInstr(input: torch.Tensor, label: torch.Tensor, l_offset: int, r_offset: int) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """
+    Changes the target speed of each tensor based on the angle with the X axis of the printer (with potential variation based on the printer kinematic)
+
+    NOTE: No value is added to the vectors, but the target speed is changed.
+    """
+    dx = input[..., 0] - input[..., 3]
+    dy = input[..., 1] - input[..., 4]
+
+    alpha = torch.atan2(torch.abs(dy), torch.abs(dx)) + Constants.PRINTER_KIN_ANGLE_OFFSET + Constants.PLACEHOLDER_ROTATION
+    coef = torch.abs(torch.cos(alpha)) + torch.abs(torch.sin(alpha))
+
+    mask = (dx == 0).logical_and(dy == 0)
+    coef[mask] = 1.0
+
+    input[..., 6] *= coef
+
+    return None, None
 
 ##############################################################################################################################################################
 """
@@ -128,8 +143,8 @@ Update the next three variables as needed
 # NOTE: Change this by your needs
 
 #SELECTED_INPUTS: list[int] | None = [6] # Fixed pred from trapez vectors mode
-#SELECTED_INPUTS: list[int] | None = [6, 7] # Upgraded vectors mode
-SELECTED_INPUTS: list[int] | None = None # Default vectors mode
+SELECTED_INPUTS: list[int] | None = [6, 7] # Upgraded vectors mode
+#SELECTED_INPUTS: list[int] | None = None # Default vectors mode
 """
 List of the base input vector values to retain, must be either None (all values are retained, or a set of indexes within `[0, DEFAULT_INPUT_SIZE[`)
 
@@ -140,8 +155,8 @@ Example:
 
 
 # NOTE: Change this by your needs
-SELECTED_LABELS: list[int] | None = None
-#SELECTED_LABELS: list[int] | None = [1]
+#SELECTED_LABELS: list[int] | None = None
+SELECTED_LABELS: list[int] | None = [0]
 """
 List of the base label vector values to retain, must be either None (all values are retained, or a set of indexes within `[0, DEFAULT_LABEL_SIZE[`)
 
@@ -168,70 +183,64 @@ Example:
 Do not change anything here
 """
 
-if SELECTED_INPUTS is not None: # Ensure the variable is OK
-    assert(all(0 <= i < Constants.DEFAULT_INPUT_SIZE for i in SELECTED_INPUTS))
-    assert(all(x1 < x2 for x1, x2 in zip(SELECTED_INPUTS[:-1], SELECTED_INPUTS[1:])))
+TRUE_INPUT_VECTOR_SIZE = 0
+TRUE_LABEL_VECTOR_SIZE = 0
 
-if SELECTED_LABELS is not None: # Ensure the variable is OK
-    assert(all(0 <= i < Constants.DEFAULT_LABEL_SIZE for i in SELECTED_LABELS))
-    assert(all(x1 < x2 for x1, x2 in zip(SELECTED_LABELS[:-1], SELECTED_LABELS[1:])))
+def validateUpdatedVectors() -> None:
+	global TRUE_INPUT_VECTOR_SIZE, TRUE_LABEL_VECTOR_SIZE
+	if SELECTED_INPUTS is not None: # Ensure the variable is OK
+		assert(all(0 <= i < Constants.DEFAULT_INPUT_SIZE for i in SELECTED_INPUTS))
+		assert(all(x1 < x2 for x1, x2 in zip(SELECTED_INPUTS[:-1], SELECTED_INPUTS[1:])))
 
-# Ensure all given vector updating functions are correct
-__test_input = torch.randn(2, Constants.DEFAULT_SAMPLE_SIZE, Constants.DEFAULT_INPUT_SIZE)
-__test_label = torch.randn(2, Constants.DEFAULT_RIGHT_OFFSET - Constants.DEFAULT_LEFT_OFFSET, Constants.DEFAULT_LABEL_SIZE)
-__nb_added_values_input = 0
-__nb_added_values_label = 0
-for func in UPDATING_FUNCTIONS:
-    try:
-        i, l = func(__test_input, __test_label, Constants.DEFAULT_LEFT_OFFSET, Constants.DEFAULT_RIGHT_OFFSET)
-    except BaseException as e:
-        log.error(
-            f"For the given input vector extension function '{func.__name__}', there was an exception at runtime.", 1, e
-            )
-    try:
-        if i is None:
-            pass
-        elif len(i.shape) == 3:
-            assert(i.shape[:2] == (2, Constants.DEFAULT_SAMPLE_SIZE))
-            __nb_added_values_input += i.shape[2]
-        elif len(i.shape) == 2:
-            assert(i.shape == (2, Constants.DEFAULT_SAMPLE_SIZE))
-            __nb_added_values_input += 1
-        else:
-            raise AssertionError
-    except AssertionError as e:
-        log.error(
-            f"For the given input vector extension function '{func.__name__}', the result input tensor is not if the correct shape: {i.shape}.", 1, e
-            )
-    except BaseException as e:
-        log.error(
-            f"For the given input vector extension function '{func.__name__}', failed to test result input shape ({i.shape}). \
-Are you sure the result tensor is correct?", 1, e
-            )
-    try:
-        if l is None:
-            pass
-        elif len(l.shape) == 3:
-            assert(l.shape[:2] == (2, Constants.DEFAULT_RIGHT_OFFSET - Constants.DEFAULT_LEFT_OFFSET))
-            __nb_added_values_label += l.shape[2]
-        elif len(l.shape) == 2:
-            assert(l.shape == (2, Constants.DEFAULT_RIGHT_OFFSET - Constants.DEFAULT_LEFT_OFFSET))
-            __nb_added_values_label += 1
-        else:
-            raise AssertionError
-    except AssertionError as e:
-        log.error(
-            f"For the given input vector extension function '{func.__name__}', the result label tensor is not if the correct shape: {l.shape}.", 1, e
-            )
-    except BaseException as e:
-        log.error(
-            f"For the given input vector extension function '{func.__name__}', failed to test result label shape ({l.shape}). \
-Are you sure the result tensor is correct?", 1, e
-            )
-    del i, l
-del __test_input, __test_label
-# These two variables are only used for dataset and models initialization for other scripts, DO NOT CHANGE THEM
-TRUE_INPUT_VECTOR_SIZE = Constants.DEFAULT_INPUT_SIZE if SELECTED_INPUTS is None else len(SELECTED_INPUTS)
-TRUE_INPUT_VECTOR_SIZE += __nb_added_values_input
-TRUE_LABEL_VECTOR_SIZE = Constants.DEFAULT_LABEL_SIZE if SELECTED_LABELS is None else len(SELECTED_LABELS)
-TRUE_LABEL_VECTOR_SIZE += __nb_added_values_label
+	if SELECTED_LABELS is not None: # Ensure the variable is OK
+		assert(all(0 <= i < Constants.DEFAULT_LABEL_SIZE for i in SELECTED_LABELS))
+		assert(all(x1 < x2 for x1, x2 in zip(SELECTED_LABELS[:-1], SELECTED_LABELS[1:])))
+
+	# Ensure all given vector updating functions are correct
+	__test_input = torch.randn(2, Constants.DEFAULT_SAMPLE_SIZE, Constants.DEFAULT_INPUT_SIZE)
+	__test_label = torch.randn(2, Constants.DEFAULT_RIGHT_OFFSET - Constants.DEFAULT_LEFT_OFFSET, Constants.DEFAULT_LABEL_SIZE)
+	__nb_added_values_input = 0
+	__nb_added_values_label = 0
+	for func in UPDATING_FUNCTIONS:
+		try:
+			i, l = func(__test_input, __test_label, Constants.DEFAULT_LEFT_OFFSET, Constants.DEFAULT_RIGHT_OFFSET)
+		except BaseException as e:
+				e.add_note(f"For the given input vector extension function '{func.__name__}', there was an exception at runtime.")
+				raise e
+		try:
+			if i is None:
+				pass
+			elif len(i.shape) == 3:
+				assert(i.shape[:2] == (2, Constants.DEFAULT_SAMPLE_SIZE))
+				__nb_added_values_input += i.shape[2]
+			elif len(i.shape) == 2:
+				assert(i.shape == (2, Constants.DEFAULT_SAMPLE_SIZE))
+				__nb_added_values_input += 1
+			else:
+				raise AssertionError
+		except AssertionError as e:
+			e.add_note(f"For the given input vector extension function '{func.__name__}', the result input tensor is not if the correct shape: {i.shape}.")
+		except BaseException as e:
+			e.add_note(f"For the given input vector extension function '{func.__name__}', failed to test result input shape ({i.shape}). Are you sure the result tensor is correct?")
+		try:
+			if l is None:
+				pass
+			elif len(l.shape) == 3:
+				assert(l.shape[:2] == (2, Constants.DEFAULT_RIGHT_OFFSET - Constants.DEFAULT_LEFT_OFFSET))
+				__nb_added_values_label += l.shape[2]
+			elif len(l.shape) == 2:
+				assert(l.shape == (2, Constants.DEFAULT_RIGHT_OFFSET - Constants.DEFAULT_LEFT_OFFSET))
+				__nb_added_values_label += 1
+			else:
+				raise AssertionError
+		except AssertionError as e:
+			e.add_note(f"For the given input vector extension function '{func.__name__}', the result label tensor is not if the correct shape: {l.shape}.")
+		except BaseException as e:
+			e.add_note(f"For the given input vector extension function '{func.__name__}', failed to test result label shape ({l.shape}). Are you sure the result tensor is correct?")
+		del i, l
+	del __test_input, __test_label
+	TRUE_INPUT_VECTOR_SIZE = Constants.DEFAULT_INPUT_SIZE if SELECTED_INPUTS is None else len(SELECTED_INPUTS)
+	TRUE_INPUT_VECTOR_SIZE += __nb_added_values_input
+	TRUE_LABEL_VECTOR_SIZE = Constants.DEFAULT_LABEL_SIZE if SELECTED_LABELS is None else len(SELECTED_LABELS)
+	TRUE_LABEL_VECTOR_SIZE += __nb_added_values_label
+validateUpdatedVectors()

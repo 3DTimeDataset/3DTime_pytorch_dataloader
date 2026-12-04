@@ -110,6 +110,7 @@ class BiLSTMModel(nn.Module):
                     self.log.error(f"For a model to have a simple rule prediction head, the vector updating function `addDeltaCoordsAndAngle` must be last in the `UPDATING_FUNCTIONS` list in `UpdateVectors.py` script.", 1)
             except ValueError:
                 self.log.error(f"This error should not happen", 1)
+            self.output_size = (self.right_offset - self.left_offset, Constants.DEFAULT_LABEL_SIZE)
         else:
             self.trapeze_head = None
             self.target_speed_index = None

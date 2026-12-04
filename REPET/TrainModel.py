@@ -1,3 +1,7 @@
+"""
+Author: Niels Cobat
+"""
+
 import sys
 try:
     import Logger
@@ -13,11 +17,11 @@ import VectorDataset as vd
 import UpdateVectors as UV
 from TransformerModel import *
 from BiLSTMModel import *
-from ConvolutionModel import *
-from FullyConnectedModel import *
+from MambaModel import *
+from iTransformerModel import *
+from PatchTSTModel import *
 from smallerModels.LinearRegression import *
 from smallerModels.constantMeanPrediction import *
-from smallerModels.SimpleRulePrediction import *
 from smallerModels.FixedPredFromTrapez import *
 
 import torch
@@ -25,123 +29,107 @@ import os
 import time
 import argparse
 import psutil
+from inspect import isfunction
 from math import isnan
 from torch import nn, Tensor
 import torch.utils.data as td
 
+__UV_functions = {name: obj for name, obj in UV.__dict__.items() if isfunction(obj) and not name.startswith("__") and not name == "validateUpdatedVectors"}
+
 def arguments(parser: argparse.ArgumentParser) -> None:
     """
-    ## Argument definitions.
-
-    Usage: TrainModel.py [-h] [-v] [-q] [-b batch_size] [-e nb_epoch] [-s stop_condition] [-l learning_rate] [-d dropout_rate]
-                         [-p torch_float_type] [-o model_folder] [-i instr_per_sample] [-m model_type] [-a nb_head] [-n tlayer_count]
-                          [-z embed_dim] [-f feed_forward_dim] [-k kernel_lengths [kernel_lengths ...]] [-c convs_channels [convs_channels ...]]
-                         [-w pretrain_weights]
-                          train_source test_source
-
-    ### Positional arguments:
-
-    - train_source        Folder name where the files (DAT format) for training are stored
-    - test_source         Folder name where the files (DAT format) for testing are stored
-
-    ### Options:
-
-    -h, --help                                    Show this help message and exit
-
-    -v, --verbose                                 Verbose level argument, if none specified, verbose level is 0, adds one to the latter for each time this\
-                                                  argument is specified
-
-    -q, --quiet                                   Quiet level argument, if none specified, verbose level is 0, subtracts one to the latter for each time\
-                                                  this argument is specified
-
-    -b batch_size                                 Batch size, default value is 256
-
-    -e nb_epoch                                   Number of epoch for training, default value is 3
-
-    -s stop_condition                             Stop condition for training, default value is 3
-
-    -l learning_rate                              Learning rate for training, default value is 0.0001
-
-    -d dropout_rate                               Dropout rate for training, default value is 0.0
-
-    -p torch_float_type                           Pytorch float type (or precision), must be either 32 or 64, default value is 32
-
-    -o model_folder                               Folder to store the trained model to, default is ./models, "None" if you do not want to save the model
-
-    -i instr_per_sample                           Number of instructions per sample, default value is 100
-
-    -m model_type                                 Model's architecture type, either 'Transformer' (default), 'BiLSTM', or 'Convolution'
-
-    -a nb_head                                    Transformer attention head amount, default value is 1
-
-    -n tlayer_count                               Number of layer (Transformer or BiLSTM), default value is 1
-
-    -z embed_dim                                  Embed dimension for Transformer, or hidden size for BiLSTM, default value is 16
-
-    -f feed_forward_dim                           Transformer feed forward dimension, default value is 128
-
-    -k kernel_lengths [kernel_lengths ...]        Convolution model kernels' lengths (list), in order, output size will depend on these values.\
-                                                  Default is [5, 5, 23], list length must match with 'convs_channels'
-
-    -c convs_channels [convs_channels ...]        Convolution model layers' channels (list), in order, last value of the list must be 1.\
-                                                  Default is [32, 12, 1], list length must match with 'kernel_lengths'
-
-    -w pretrain_weights                           Full path to a pre-trained model's weights (pytorch .pt file), if provided, all other architecture\
-                                                  params will be ignored
+    Argument definitions
     """
-    # Global arguments
-    parser.add_argument('-v', '--verbose', required=False, action='count', default=0, \
-                     help=f"Verbose level argument, if none specified, verbose level is 0, adds one to the latter for each time this argument is specified")
-    parser.add_argument('-q', '--quiet', required=False, action='count', default=0, \
-                     help=f"Quiet level argument, if none specified, verbose level is 0, subtracts one to the latter for each time this argument is specified")
-    
-    parser.add_argument('--rs', required=False, type=int, default=None, help=f"Manual random seed, default to None (uses the default value in Constants.py)")
-    parser.add_argument('--lne', required=False, type=float, default=None, help=f"Log-normalization epsilon, default to None (uses the default value in Constants.py)")
-    
-    # Training hyper-parameter arguments
-    parser.add_argument('--bs', required=False, default=Constants.DEFAULT_BATCH_SIZE, metavar="batch_size", type=int, \
-                    help=f"Batch size, default value is {Constants.DEFAULT_BATCH_SIZE}")
-    parser.add_argument('--ne', required=False, default=Constants.DEFAULT_NB_EPOCH, metavar="nb_epoch", type=int, \
-                    help=f"Number of epoch for training, default value is {Constants.DEFAULT_NB_EPOCH}")
-    parser.add_argument('--sc', required=False, default=Constants.DEFAULT_STOP_CONDITION, metavar="stop_condition", type=int, \
-                    help=f"Stop condition for training, default value is {Constants.DEFAULT_STOP_CONDITION}")
-    parser.add_argument('--lr', required=False, default=Constants.DEFAULT_LEARNING_RATE, metavar="learning_rate", type=float, \
-                    help=f"Learning rate for training, default value is {Constants.DEFAULT_LEARNING_RATE}")
-    parser.add_argument('--dp', required=False, default=Constants.DEFAULT_DROPOUT_RATE, metavar="dropout_rate", type=float, \
-                    help=f"Dropout rate for training, default value is {Constants.DEFAULT_DROPOUT_RATE}")
-    parser.add_argument('--ft', required=False, default=Constants.DEFAULT_FLOAT_TYPE, metavar="torch_float_type", type=int, \
-                    help=f"Pytorch float type (or precision), must be either 32 or 64, default value is {Constants.DEFAULT_FLOAT_TYPE}")
-    parser.add_argument('--mf', required=False, default=Constants.DEFAULT_MODEL_FOLDER, metavar="model_folder", type=str, \
-                    help=f"Folder to store the trained model to, default is {Constants.DEFAULT_MODEL_FOLDER}, \"None\" if you do not want to save the model")
-    parser.add_argument('--lo', required=False, default=Constants.DEFAULT_LEFT_OFFSET, metavar="left_offset", type=int, \
-                    help=f"Prediction window's left offset, default value is {Constants.DEFAULT_LEFT_OFFSET}")
-    parser.add_argument('--ro', required=False, default=Constants.DEFAULT_RIGHT_OFFSET, metavar="right_offset", type=int, \
-                    help=f"Prediction window's right offset, default value is {Constants.DEFAULT_RIGHT_OFFSET}")
-    
+    # Dataset arguments
+    dataset_path = parser.add_argument_group(title="Dataset paths")
+    dataset_path.add_argument("--train", dest="train_dataset", type=str, required=True, metavar="PATH", help="path to the dataset to use for training")
+    dataset_path.add_argument("--valid", dest="valid_dataset", type=str, required=False, default=None, metavar="PATH", help="optional path to the dataset to use for validation. If not provided, 20%% of the train dataset will be used as validation")
+    dataset_path.add_argument("--test", dest="test_dataset", type=str, required=False, default=None, metavar="PATH", help=f"optional path to the dataset to use for testing. If not provided, no testing will be performed")
+
+    # Global flags
+    global_flags = parser.add_argument_group("Generic flags")
+    global_flags.add_argument('-v', '--verbose', required=False, action='count', default=0, help=f"verbose level argument, if none specified, verbose level is 0, adds one to the latter for each time this argument is specified")
+    global_flags.add_argument('-q', '--quiet', required=False, action='count', default=0, help=f"quiet level argument, if none specified, verbose level is 0, subtracts one to the latter for each time this argument is specified")
+    global_flags.add_argument('-w', '--trained-model', dest="pretrained_model_path", required=False, default=None, metavar="PATH", type=str, help=f"path to a pre-trained model save (pytorch PT file). If provided, all other architecture flags will be ignored")
+    global_flags.add_argument('--file-name', dest="forced_file_name", default=None, required=False, type=str, metavar="STR", help=f"use  this flag to replace the automatic file naming with whatever you want")
+    global_flags.add_argument('--model-folder', dest="model_folder", required=False, default=Constants.DEFAULT_MODEL_FOLDER, metavar="PATH", type=str, help=f"folder to store the trained model to, default is {Constants.DEFAULT_MODEL_FOLDER}, \"None\" if you do not want to save the model")
+    global_flags.add_argument('--loss-folder', dest="loss_folder", required=False, default=Constants.DEFAULT_LOSS_FOLDER, metavar="PATH", type=str, help=f"folder to store the loss CSV file to, default is {Constants.DEFAULT_LOSS_FOLDER}, \"None\" if you do not want to save the loss CSV file")
+    global_flags.add_argument('--random-seed', dest="random_seed", required=False, type=int, default=Constants.RANDOM_SEED, metavar="INT", help=f"random generator seed, default is {Constants.RANDOM_SEED}")
+
+    # Training hyper-parameters
+    train_hyperparameters = parser.add_argument_group(title="(Optional) Training hyper-parameters")
+    train_hyperparameters.add_argument("-b", "--batch-size", dest="batch_size", required=False, metavar="INT", default=Constants.DEFAULT_BATCH_SIZE, type=int, help=f"training batch size, default is {Constants.DEFAULT_BATCH_SIZE}")
+    train_hyperparameters.add_argument("-e", "--nb-epoch", dest="nb_epoch", required=False, metavar="INT", default=Constants.DEFAULT_NB_EPOCH, type=int, help=f"training numer of epochs, default is {Constants.DEFAULT_NB_EPOCH}")
+    train_hyperparameters.add_argument("-s", "--stop-cond", dest="stop_condition", required=False, metavar="INT", default=Constants.DEFAULT_STOP_CONDITION, type=int, help=f"training stop condition, default is {Constants.DEFAULT_STOP_CONDITION}, if there is no validation loss decrease for this number of epochs, training is stopped")
+    train_hyperparameters.add_argument("-l", "--learning-rate", dest="learning_rate", required=False, metavar="FLOAT", default=Constants.DEFAULT_LEARNING_RATE, type=float, help=f"training numer of epochs, default is {Constants.DEFAULT_LEARNING_RATE}")
+
     # Loss function arguments
-    parser.add_argument('--lf', required=False, default=Constants.DEFAULT_LOSS_TYPE, metavar="loss_type", type=str, choices=['mse', 'logcosh', 'huber', 'smape'], help=f"Loss function type, default value is {Constants.DEFAULT_LOSS_TYPE}")
-    parser.add_argument('--kl', required=False, default=Constants.DEFAULT_KENDALL_MULTI_TASK, action="store_true", \
-                    help=f"Wether the loss function should use the Kendall's multi task loss, default value is {Constants.DEFAULT_KENDALL_MULTI_TASK}")
-    parser.add_argument('--ln', required=False, default=Constants.DEFAULT_LOSS_LOG_NORM, action="store_true", \
-                    help=f"Wether the loss function should log normalize the values before the loss function, default value is {Constants.DEFAULT_LOSS_LOG_NORM}")
-    parser.add_argument('--ea', required=False, default=Constants.DEFAULT_LOSS_EPOCH_ALPHA, metavar="loss_e_task_a", type=float, \
-                    help=f"Loss function epoch task weighting alpha, default value is {Constants.DEFAULT_LOSS_EPOCH_ALPHA}. Set to 0 to prevent epoch task weighting.")
-    parser.add_argument('--eb', required=False, default=Constants.DEFAULT_LOSS_EPOCH_BETA, metavar="loss_e_task_b", type=float, \
-                    help=f"Loss function epoch task weighting beta, default value is {Constants.DEFAULT_LOSS_EPOCH_BETA}")
-    
-    # Model architecture related arguments
-    parser.add_argument('-i', required=False, default=Constants.DEFAULT_SAMPLE_SIZE, metavar="instr_per_sample", type=int, \
-                    help=f"Number of instructions per sample, default value is {Constants.DEFAULT_SAMPLE_SIZE}")
-    parser.add_argument('-m', required=False, type=str, choices=['Transformer', 'BiLSTM', 'Convolution', 'FCC', 'LinearRegression', 'ConstantMean', 'SimpleRule', 'FromTrapez'],default='Transformer', metavar="model_type", \
-                    help=f"Model's architecture type, either 'Transformer' (default), 'BiLSTM', 'Convolution', 'FCC', 'LinearRegression', 'constantMean', or 'FromTrapez'")
-    parser.add_argument('-a', required=False, default=Constants.DEFAULT_NB_HEAD, metavar="nb_head", type=int, 
-                    help=f"Transformer attention head amount, default value is {Constants.DEFAULT_NB_HEAD}")
-    parser.add_argument('-n', required=False, default=Constants.DEFAULT_LAYER_COUNT, metavar="tlayer_count", type=int, 
-                    help=f"Number of layer (Transformer or BiLSTM), default value is {Constants.DEFAULT_LAYER_COUNT}")
-    parser.add_argument('-z', required=False, default=Constants.DEFAULT_EMBED_DIM, metavar="embed_dim", type=int, \
-                    help=f"Embed dimension for Transformer, or hidden size for BiLSTM, default value is {Constants.DEFAULT_EMBED_DIM}")
-    parser.add_argument('-f', required=False, default=Constants.DEFAULT_FEEDF_DIM, metavar="feed_forward_dim", type=int, \
-                    help=f"Transformer feed forward dimension, default value is {Constants.DEFAULT_FEEDF_DIM}")
+    loss_function_args = parser.add_argument_group(title="(Optional) Loss function flags")
+    loss_function_args.add_argument("--loss-type", dest="loss_type", required=False, type=str, choices=['mse', 'logcosh', 'huber', 'smape'], default=Constants.DEFAULT_LOSS_TYPE, help=f"loss function type, default value is {Constants.DEFAULT_LOSS_TYPE}")
+    loss_function_args.add_argument('--target-log', dest="loss_log_norm", required=False, default=Constants.DEFAULT_LOSS_LOG_NORM, action="store_true", help=f"add this flag to change the prediction target to the log-transformation of the actual labels, automatically instructs the trained prediction models to apply the opposite transformation for inference")
+    loss_function_args.add_argument('--log-epsilon', dest="log_epsilon", required=False, type=float, default=Constants.DEFAULT_LOG_NORM_EPSILON, help=f"(only usefull when the flag '--target-log' is given) log-transformation epsilon, so that `target = log(label + epsilon)`, default is {Constants.DEFAULT_LOG_NORM_EPSILON}")
+    loss_function_args.add_argument('--kendall-loss', dest="loss_kendall", required=False, default=Constants.DEFAULT_KENDALL_MULTI_TASK, action="store_true", help=f"(only usefull when training for several targets per instruction) add this flag to use the multi-task uncertainty loss weighting used in the paper: Kendall et al. 'Multi-Task Learning Using Uncertainty to Weigh Losses for Scene Geometry and Semantics', 2017")
+    loss_function_args.add_argument('--task-alpha', dest="task_alpha", required=False, default=Constants.DEFAULT_LOSS_EPOCH_ALPHA, metavar="FLOAT", type=float, help=f"(only usefull when training for several targets per instruction) task epoch weighting alpha factor. When set to 0 (default), will have no impact on the training, otherwise the task loss value is defined as `taskLoss * (1 +- alpha * (1 - exp(-beta * numEpoch)))`, the +- being + for the first task (often the instruction total duration), and - for other tasks")
+    loss_function_args.add_argument('--task-beta', dest="task_beta", required=False, default=Constants.DEFAULT_LOSS_EPOCH_BETA, metavar="FLOAT", type=float, help=f"(only usefull when training for several targets per instruction) task epoch weighting beta factor. See `--task-alpha` for more information")
+
+    # Just start velocity specific loss function flags
+    svo_loss_flags = parser.add_argument_group(title="(Optional) Specific flags for the special start velocity MSE loss function", description="When the model is trained solely to predict the instruction start velocity, and the input instruction vectors contain at least the target speed, extrusion length, segment length, and axes delta variation, the loss function automatically switches to a special MSE-based loss function, with four additional constraints. The following four flags control the weights of those loss constraints, so that the final loss function is: `MSE(target, prediction) + lambda1 * constraint1 + lambda2 * constraint2 + lambda3 * constraint3 + lambda4 * constraint4`")
+    svo_loss_flags.add_argument('-lambda-one', dest="lambda_1", required=False, default=Constants.STARTVELLOSS_LAMBDA1, metavar="FLOAT", type=float, help=f"first constraint weight. The first constraint punishes negative predictions: `constraint1 = ReLU(- prediction)`")
+    svo_loss_flags.add_argument('-lambda-two', dest="lambda_2", required=False, default=Constants.STARTVELLOSS_LAMBDA2, metavar="FLOAT", type=float, help=f"second constraint weight. The second constraint punishes predictions above target speed: `constraint2 = ReLU(prediction - targetSpeed)`")
+    svo_loss_flags.add_argument('-lambda-three', dest="lambda_3", required=False, default=Constants.STARTVELLOSS_LAMBDA3, metavar="FLOAT", type=float, help=f"third constraint weight. The third constraint punishes values so low that even if fully accelating it would be impossible to reach the end speed: `constraint3 = ReLU(nextPrediction - prediction - acceleration * segmentLength)`")
+    svo_loss_flags.add_argument('-lambda-four', dest="lambda_4", required=False, default=Constants.STARTVELLOSS_LAMBDA4, metavar="FLOAT", type=float, help=f"fourth constraint weight. The fourth constraint punishes values so high that even if fully decelerating it would be impossible to reach the end speed: `constraint4 = ReLU(prediction - nextPrediction - deceleration * segmentLength)`")
+
+    # Vector update flags
+    vector_update_flags = parser.add_argument_group(title="(Optional) Vector updating flags")
+    vector_update_flags.add_argument('--selected-inputs', dest="selected_inputs", default=UV.SELECTED_INPUTS, required=False, metavar="INT", nargs='+', type=int, help=f"list of input instruction vectors value indexes to retain, if set to -1, will keep all values. Base input vectors contain: start X (in mm, index 0), start Y (in mm, index 1), start Z (in mm, index 2), end X (in mm, index 3), end Y (in mm, index 4), end Z (in mm, index 5), target speed (in mm/min, index 6), extrusion distance (in mm, index 7), segment type (as a bitfield, index 8). Default value is: {UV.SELECTED_INPUTS if UV.SELECTED_INPUTS is not None else -1}")
+    vector_update_flags.add_argument('--selected-labels', dest="selected_labels", default=UV.SELECTED_LABELS, required=False, metavar="INT", nargs='+', type=int, help=f"list of label instruction vectors value indexes to retain, if set to -1, will keep all values. Base label vectors contain: total duration (in s, index 0), start velocity (in mm/s, index 1), cruise velocity (in mm/s, index 2), end velocity (in mm/s, index 3), acceleration duration (in s, index 4), cruise duration (in s, index 5), deceleration duration (in s, index 6). Default value is: {UV.SELECTED_LABELS if UV.SELECTED_LABELS is not None else -1}")
+    vector_update_flags.add_argument('--updating-functions', dest="updating_functions", default=[f.__name__ for f in UV.UPDATING_FUNCTIONS], required=False, metavar="STR", nargs='+', type=str, help=f"list of updating vector functions to use among those available in `UpdateVectors.py`: {', '.join(__UV_functions.keys())}. Default value is: {', '.join([f'`{f.__name__}`' for f in UV.UPDATING_FUNCTIONS])}. Set to -1 for no updating functions")
+
+    # Prediction models global arguments
+    models_arguments = parser.add_argument_group(title="(Optional) Prediction models global flags")
+    __model_list = [
+            'Transformer',
+            'BiLSTM',
+            'Mamba',
+            'PatchTST',
+            'iTransformer',
+            'LinearRegression',
+            'ConstantMean',
+            'FromTrapez'
+        ] #'Convolution', 'FCC', 'SimpleRule'
+    models_arguments.add_argument('-m', '--model-type', dest="model_type", required=False, type=str, choices=__model_list, default='Transformer', help=f"prediction model architecture, default is 'Transformer'")
+    models_arguments.add_argument('-i', '--sequence-length', dest="seq_len", required=False, default=Constants.DEFAULT_SAMPLE_SIZE, metavar="INT", type=int, help=f"number of instructions per input model sample, default value is {Constants.DEFAULT_SAMPLE_SIZE}")
+    models_arguments.add_argument('--lo', '--left-offset', dest="left_offset", required=False, default=Constants.DEFAULT_LEFT_OFFSET, metavar="INT", type=int, help=f"model output prediction window's left offset, default value is {Constants.DEFAULT_LEFT_OFFSET}")
+    models_arguments.add_argument('--ro', '--right-offset', dest="right_offset", required=False, default=Constants.DEFAULT_RIGHT_OFFSET, metavar="INT", type=int, help=f"model output prediction window's right offset, default value is {Constants.DEFAULT_RIGHT_OFFSET}")
+    models_arguments.add_argument("-d", "--dropout", dest="dropout", required=False, metavar="FLOAT", default=Constants.DEFAULT_DROPOUT_RATE, type=int, help=f"prediction model dropout rate, default is {Constants.DEFAULT_DROPOUT_RATE}")
+
+    # Transformer, bi-lstm, mamba, patchtst common architecture flags
+    tbmpi_specific_flags = parser.add_argument_group(title="(Optional) Common architecture flags for Transformers, bi-LSTM, Mamba, PatchTST, and iTransformer")
+    tbmpi_specific_flags.add_argument('--nb-layers', dest="nb_layers", required=False, default=Constants.DEFAULT_LAYER_COUNT, metavar="INT", type=int, help=f"prediction model number of layer, default value is {Constants.DEFAULT_LAYER_COUNT}")
+    tbmpi_specific_flags.add_argument('--embed-dim', '--hidden-size', dest="embed_dim", required=False, default=Constants.DEFAULT_EMBED_DIM, metavar="INT", type=int, help=f"embedding dimension for Transformer PatchTST and iTransformer, or hidden size for BiLSTM and Mamba, default value is {Constants.DEFAULT_EMBED_DIM}")
+
+    # Transformer, Mamba, PatchTST, iTransformer specific flags
+    tpi_specific_flags = parser.add_argument_group(title="(Optional) Specific architecture flags for Transformers, PatchTST, and iTransformer")
+    tpi_specific_flags.add_argument('--attention-heads', dest="nb_attention_heads", required=False, default=Constants.DEFAULT_NB_HEAD, metavar="INT", type=int, help=f"number of attention heads, default value is {Constants.DEFAULT_NB_HEAD}")
+    tpi_specific_flags.add_argument('--feed-forward-dim', dest="feed_forward_dim", required=False, default=Constants.DEFAULT_FEEDF_DIM, metavar="INT", type=int, help=f"feed-forward layers dimension, default value is {Constants.DEFAULT_FEEDF_DIM}")
+
+    # Mamba specific flags
+    mamba_specific_flags = parser.add_argument_group(title="(Optional) Specific architecture flags for the Mamba model")
+    mamba_specific_flags.add_argument('--d-state', dest="d_state", required=False, default=Constants.DEFAULT_D_STATE, metavar="INT", type=int, help=f"SSM state expansion factor, default value is {Constants.DEFAULT_D_STATE}")
+    mamba_specific_flags.add_argument('--d-conv', dest="d_conv", required=False, default=Constants.DEFAULT_D_CONV, metavar="INT", type=int, help=f"local convolution width, default value is {Constants.DEFAULT_D_CONV}")
+    mamba_specific_flags.add_argument('--expand', dest="expand", required=False, default=Constants.DEFAULT_EXPAND, metavar="INT", type=int, help=f"block expansion factor default value is {Constants.DEFAULT_EXPAND}")
+
+    # PatchTST specific flags
+    patchtst_specific_flags = parser.add_argument_group(title="(Optional) Specfic architecture flags for the PatchTST model")
+    patchtst_specific_flags.add_argument('--patch-length', dest="patch_length", required=False, default=Constants.DEFAULT_PATCH_LENGTH, metavar="INT", type=int, help=f"patch length, default value is {Constants.DEFAULT_PATCH_LENGTH}")
+    patchtst_specific_flags.add_argument('--stride', dest="stride", required=False, default=Constants.DEFAULT_STRIDE, metavar="INT", type=int, help=f"patch stride, default value is {Constants.DEFAULT_STRIDE}")
+
+    # Linear regression specific flags
+    linreg_specific_flags = parser.add_argument_group(title="(Optional) Specific architecture flags for the Linear regression model")
+    linreg_specific_flags.add_argument('--hidden-sizes', dest="linear_hidden_sizes", required=False, default=Constants.DEFAULT_FCC_LAYERS, metavar="INT", nargs='+', type=int, help=f"hidden layer sizes, in order. Last value of the list must be equal to the label vector size (depending on the vector updates). Default is {Constants.DEFAULT_FCC_LAYERS}")
+
+@DeprecationWarning
+def __arguments(parser: argparse.ArgumentParser) -> None:    
     parser.add_argument('-k', required=False, default=Constants.DEFAULT_KERNELS, metavar="kernel_lengths", nargs='+', type=int,\
                     help=f"Convolution model kernels' lengths (list), in order, output size will depend on these values. Default is {Constants.DEFAULT_KERNELS}, \
 list length must match with 'convs_channels'")
@@ -156,14 +144,6 @@ length must match with 'kernel_lengths'")
 Must be within [0; sub_window_size[")
     parser.add_argument('-l', required=False, default=Constants.DEFAULT_FCC_LAYERS, metavar="layer_sizes", nargs='+', type=int,\
                     help=f"FCC model layers' sizes (list), or the linear regression model hidden layer sizes, in order. For FCC model, last value of the list must be {UV.TRUE_LABEL_VECTOR_SIZE}. Also for the FCC model, first value must be equal to the number of FCC subwindow size times instr. input vector size. Default is {Constants.DEFAULT_FCC_LAYERS}")
-    parser.add_argument('-w', required=False, default=None, metavar="pretrain_weights", type=str, \
-                    help=f"Full path to a pre-trained model's weights (pytorch .pt file), if provided, all other architecture params will be ignored")
-    
-    # Data arguments, mandatory and positional
-    parser.add_argument("train_source", type=str, \
-                    help="Folder name where the files (DAT format) for training are stored")
-    parser.add_argument("test_source", type=str, \
-                    help="Folder name where the files (DAT format) for testing are stored, if 'None', testing will be ignored. If set to 'FromTrain', The testing dataset will be taken from the train dataset (separation at 80 percent).")
 
 def parse(parser: argparse.ArgumentParser) -> argparse.Namespace:
     """
@@ -171,68 +151,114 @@ def parse(parser: argparse.ArgumentParser) -> argparse.Namespace:
     """
     args = parser.parse_args()
     log.info(f"Parsing arguments: {args}")
-    if not (os.path.isdir(args.train_source) or os.path.isfile(args.train_source)):
-        log.error("The specified path for data training files does not exist.", 1)
-    log.info(f"Found training data folder: {args.train_source}")
-    if args.test_source != "None" and args.test_source != "FromTrain" and not (os.path.isdir(args.test_source) or os.path.isfile(args.test_source)):
-        log.error("The specified path for data test files does not exist.", 1)
-    if args.test_source != "None" and args.test_source != "FromTrain":
-        log.info(f"Found testing data folder: {args.test_source}")
-    if args.bs < 1:
-        log.error("Batch size should be superior or equal to 1.", 1)
-    if args.ne < 1:
-        log.error("The number of epoch should be superior or equal to 1.", 1)
-    if args.sc < 1:
-        log.error("The stop condition should be superior or equal to 1.", 1)
-    if not (0 <= args.dp <= 1):
-        log.error("The dropout rate must be between 0 and 1.", 1)
-    if args.ft != 16 and args.ft != 32 and args.ft != 64:
-        log.error("The pytorch float type must be either 32 or 64.", 1)
-    else:
-        if args.ft == 16:
-            log.error("While pytorch does have a float16 type, it is not supported here because of a bug in pytorch's layer_norm.", 1)
-        elif args.ft == 32:
-            args.ft = torch.float32
-        elif args.ft == 64:
-            args.ft = torch.float64
-    if (not (0 <= args.lo < args.ro <= args.i and args.ro - args.lo >= args.i - args.ro + args.lo)) and (not (args.m == "FCC" or args.m == "Convolution")):
-        log.error(f"Wrong values of left and/or right offsets: {args.lo} and {args.ro}.They must follow these two conditions: \
-'0 <= left_offset < right_offset <= instr_per_sample' and 'right_offset - left_offset >= instr_per_sample - right_offset + left_offset'.", 1)
-        
-    if not (0 <= args.ea <= 1):
-        log.error(f"The given loss epoch task weight alpha is not within 0 and 1: {args.ea}", 1)
-    if not (0 <= args.eb <= 1):
-        log.error(f"The given loss epoch task weight beta is not within 0 and 1: {args.eb}", 1)
 
-    if args.w != None and (not (os.path.isfile(args.w) and str(args.w).endswith(".pt"))):
-        log.error("The specified model's weights does not exist.", 1)
-    elif args.w != None:
+    # Paths validation
+    if not os.path.isdir(args.train_dataset):
+        log.error(f"The given training dataset path does not exist: {args.train_dataset}", 1)
+    if args.valid_dataset is not None and (not os.path.isdir(args.valid_dataset)):
+        log.error(f"The given validation dataset path does not exist: {args.valid_dataset}", 1)
+    if args.test_dataset is not None and args.test_dataset != "FromTrain" and (not os.path.isdir(args.test_dataset)):
+        log.error(f"The given testing dataset path does not exist: {args.test_dataset}", 1)
+    if not os.path.isdir(args.model_folder) and not args.model_folder == "None":
+        try:
+            os.makedirs(args.model_folder, exist_ok=True)
+        except BaseException as e:
+            log.error(f"Could not create requested output model folder at '{args.model_folder}'", 1, e)
+    if not os.path.isdir(args.loss_folder):
+        try:
+            os.makedirs(args.loss_folder, exist_ok=True)
+        except BaseException as e:
+            log.error(f"Could not create requested output loss folder at '{args.loss_folder}'", 1, e)
+    if args.pretrained_model_path is not None and (not os.path.isfile(args.pretrained_model_path)):
+        log.error(f"Could not find the given pre-trained model file path: {args.pretrained_model_path}", 1)
+
+    # Hyperparameters validation
+    if args.batch_size < 1:
+        log.error(f"The batch size must be strictly superior to zero, but got: {args.batch_size}", 1)
+    if args.nb_epoch < 1:
+        log.error(f"The number of epoch must be strictly superior to zero, but got: {args.nb_epoch}", 1)
+    if args.stop_condition < 1:
+        log.error(f"The stop condition must be strictly superior to zero, but got: {args.stop_condition}", 1)
+    if args.learning_rate <= 0:
+        log.error(f"The learning rate must be strictly positive, but got: {args.learning_rate}", 1)
+
+    # Loss flags validation
+    if args.log_epsilon < 0:
+        log.error(f"The log-transformation epsilon must be positive, but got: {args.log_epsilon}", 1)
+    if args.task_alpha < 0:
+        log.error(f"The task weighting alpha factor must be positive, but got: {args.task_alpha}", 1)
+    if args.task_beta < 0:
+        log.error(f"The task weighting beta factor must be positive, but got: {args.task_beta}", 1)
+    if args.lambda_1 < 0:
+        log.error(f"The start velocity special loss first lambda factor must be positive, but got: {args.lambda_1}", 1)
+    if args.lambda_2 < 0:
+        log.error(f"The start velocity special loss second lambda factor must be positive, but got: {args.lambda_2}", 1)
+    if args.lambda_3 < 0:
+        log.error(f"The start velocity special loss third lambda factor must be positive, but got: {args.lambda_3}", 1)
+    if args.lambda_4 < 0:
+        log.error(f"The start velocity special loss fourth lambda factor must be positive, but got: {args.lambda_4}", 1)
+
+    # Skip architecture and vector update flags if a pre-trained model is parsed instead
+    if args.pretrained_model_path is not None:
         return args
-    if args.i < 1:
-        log.error("The number of instructions per sample should be superior or equal to 1.", 1)
-    if args.a < 1:
-        log.error("The number of attention head should be superior or equal to 1.", 1)
-    if args.z < 1:
-        log.error("The embed dimension, or hidden size for BiLSTM, should be superior or equal to 1.", 1)
-    if args.n < 1:
-        log.error("The number of layer should be superior or equal to 1.", 1)
-    if args.f < 1:
-        log.error("The feed forward dimension should be superior or equal to 1.", 1)
-    if args.m == "Convolution" and len(args.k) != len(args.c):
-        log.error("The lenghts of the lists of kernels lengths and number of channels must match.", 1)
-    if args.m == "Convolution" and args.c[-1] != UV.TRUE_LABEL_VECTOR_SIZE:
-        log.error(f"The last convolution layer's number of channels must be UV.TRUE_LABEL_VECTOR_SIZE.", 1)
-    if args.m == "FCC" and not (0 < args.s < args.i // 2):
-        log.error(f"The FCC model's sub-window size must be within [0; instr_per_sample / 2[.", 1)
-    if args.m == "FCC" and not (0 <= args.p < args.s):
-        log.error(f"The FCC model's predicted instr must be within [0; sub_windiw_size[.", 1)
-    if args.m == "FCC" and not (len(args.l) > 1 and args.l[0] == (args.s * UV.TRUE_INPUT_VECTOR_SIZE) and args.l[-1] == UV.TRUE_LABEL_VECTOR_SIZE):
-        log.alert(f"Given layers: {args.l}, first value should be {args.s * UV.TRUE_INPUT_VECTOR_SIZE} and last value should be {UV.TRUE_LABEL_VECTOR_SIZE}")
-        log.error(f"The FCC model's layer sizes must follow these two conditions: \
-first value must be equal to the sub-window size times the number of values per instruction input vector, and the last value must be equal to \
-the instruction label vector size.", 1)
-    if args.lne is not None and args.lne <= 0:
-        log.error(f"The log-normalization epsilon value must be greater than 0.", 1)
+
+    # Vector updating flags validation
+    if not (len(args.selected_inputs) == 1 and args.selected_inputs[0] == -1):
+        UV.SELECTED_INPUTS = args.selected_inputs
+    elif len(args.selected_inputs) == 1 and args.selected_inputs[0] == -1:
+        UV.SELECTED_INPUTS = None
+    if not (len(args.selected_labels) == 1 and args.selected_labels[0] == -1):
+        UV.SELECTED_LABELS = args.selected_labels
+    elif len(args.selected_labels) == 1 and args.selected_labels[0] == -1:
+        UV.SELECTED_LABELS = None
+    if not (len(args.updating_functions) == 1 and args.updating_functions[0] == -1):
+        args.updating_functions = [__UV_functions[name] for name in args.updating_functions]
+        UV.UPDATING_FUNCTIONS = args.updating_functions
+    elif len(args.updating_functions) == 1 and args.updating_functions[0] == -1:
+        UV.UPDATING_FUNCTIONS = None
+    try:
+        UV.validateUpdatedVectors()
+    except BaseException as e:
+        log.error(f"Failed to validated the updated vectors, check the '--selected-inputs', '--selected-labels', and '--updating_functions' flags", 1, e)
+
+    # Global model architecture flags
+    if args.seq_len < 1:
+        log.error(f"The model input sequence length must be at least 1, got: {args.seq_len}", 1)
+    if not (0 <= args.left_offset < args.seq_len):
+        log.error(f"The left offset must be between 0 (included) and the input sequence length (here set to {args.seq_len}, excluded), got: {args.left_offset}", 1)
+    if not (0 < args.right_offset <= args.seq_len):
+        log.error(f"The right offset must be between 0 (excluded) and the input sequence length (here set to {args.seq_len}, included), got: {args.left_offset}", 1)
+    if args.left_offset >= args.right_offset:
+        log.error(f"The left offset must be strictly inferior to the right offset, got respectively: {args.left_offset} and {args.right_offset}", 1)
+    if not args.right_offset - args.left_offset >= args.seq_len - args.right_offset + args.left_offset:
+        log.error(f"When using left and/or right offset, the number of predicted instruction in the output window must be equal or greater than the number of ignored instructions. In other words, the following condition must be met: `rightOffset - leftOffset >= sequenceLength - rightOffset + leftOffset`. Got the following values: left offset = {args.left_offset}, right offset = {args.right_offset}, and sequence length = {args.seq_len}", 1)
+    if not (0 <= args.dropout < 1):
+        log.error(f"The dropout rate must be within the range [0, 1), got: {args.dropout}", 1)
+
+    # Architecture specific flags
+    if args.nb_layers < 1:
+        log.error(f"The number of layers for Transformers, bi-LSTM, Mamba, PatchTST, and iTransformer must be strictly positive, got: {args.nb_layers}", 1)
+    if args.embed_dim < 1:
+        log.error(f"The embedding dimension (or hidden size) for Transformers, bi-LSTM, Mamba, PatchTST, and iTransformer must be strictly positive, got: {args.embed_dim}", 1)
+    if args.nb_attention_heads < 1:
+        log.error(f"The number of attention heads for Transformers, PatchTST, and iTransformer must be strictly positive, got: {args.nb_layers}", 1)
+    if args.embed_dim % args.nb_attention_heads != 0:
+        log.error(f"The embedding dimension must be divisible by the number of attention heads, got respectively: {args.embed_dim} and {args.nb_attention_heads}", 1)
+    if args.feed_forward_dim < 1:
+        log.error(f"The feed-forward dimension must be strictly positive, got: {args.feed_forward_dim}", 1)
+    if args.d_state < 1:
+        log.error(f"The Mamba SSM state expansion factor must be strictly positive, got: {args.d_state}", 1)
+    if args.d_conv < 1:
+        log.error(f"The Mamba local convolution width must be strictly positive, got: {args.d_conv}", 1)
+    if args.expand < 1:
+        log.error(f"The Mamba block expansion factor must be strictly positive, got: {args.expand}", 1)
+    if args.patch_length < 1:
+        log.error(f"The patch length for PatchTST models must be strictly positive, got: {args.patch_length}", 1)
+    if args.stride < 1:
+        log.error(f"The stride for PatchTST models must be strictly positive, got: {args.stride}", 1)
+    if args.model_type == "LinearRegression" and args.linear_hidden_sizes[-1] != UV.TRUE_LABEL_VECTOR_SIZE:
+        log.error(f"The last layer of the linear regression model must have a size equal to the label vector size (which is {UV.TRUE_LABEL_VECTOR_SIZE} with the current vector updates), got: {args.linear_hidden_sizes[-1]}", 1)
+
     return args
 
 @Utils.timeit
@@ -341,10 +367,7 @@ def trainModel(
                     gpu_mem_usage = torch.cuda.memory_allocated()
                     gpu_mem_max = torch.cuda.memory_reserved()
                 log.eraseLine(1)
-                log.debug(f"Epoch {epoch + 1}, train batch [{i}/{nb_batch_train}]: train loss = {loss[0].item()}. CPU memory used: \
-{Utils.format_memory_usage(cpu_mem_usage)}/{Utils.format_memory_usage(cpu_mem_max)} ({(cpu_mem_usage * 100 / cpu_mem_max):.2f} %){f', \
-GPU memory used: {Utils.format_memory_usage(gpu_mem_usage)}/{Utils.format_memory_usage(gpu_mem_max)} ({(gpu_mem_usage * 100 / gpu_mem_max):.2f} %)' \
-if model.device.type == "cuda" else ''}.")
+                log.debug(f"Epoch {epoch + 1}, train batch [{i}/{nb_batch_train}]: train loss = {loss[0].item()}. CPU memory used: {Utils.format_memory_usage(cpu_mem_usage)}/{Utils.format_memory_usage(cpu_mem_max)} ({(cpu_mem_usage * 100 / cpu_mem_max):.2f} %){f', GPU memory used: {Utils.format_memory_usage(gpu_mem_usage)}/{Utils.format_memory_usage(gpu_mem_max)} ({(gpu_mem_usage * 100 / gpu_mem_max):.2f} %)' if model.device.type == 'cuda' else ''}.")
             if i % 50000 == 0:
                 torch.save(
                     {
@@ -389,10 +412,7 @@ if model.device.type == "cuda" else ''}.")
                         gpu_mem_usage = torch.cuda.memory_allocated()
                         gpu_mem_max = torch.cuda.memory_reserved()
                     log.eraseLine(1)
-                    log.debug(f"Epoch {epoch + 1}, validation batch [{i}/{nb_batch_eval}]: validation loss = {loss[0].item()}. CPU memory used: \
-{Utils.format_memory_usage(cpu_mem_usage)}/{Utils.format_memory_usage(cpu_mem_max)} ({(cpu_mem_usage * 100 / cpu_mem_max):.2f} %){f', \
-GPU memory used: {Utils.format_memory_usage(gpu_mem_usage)}/{Utils.format_memory_usage(gpu_mem_max)} ({(gpu_mem_usage * 100 / gpu_mem_max):.2f} %)' \
-if model.device.type == "cuda" else ''}.")
+                    log.debug(f"Epoch {epoch + 1}, train batch [{i}/{nb_batch_train}]: train loss = {loss[0].item()}. CPU memory used: {Utils.format_memory_usage(cpu_mem_usage)}/{Utils.format_memory_usage(cpu_mem_max)} ({(cpu_mem_usage * 100 / cpu_mem_max):.2f} %){f', GPU memory used: {Utils.format_memory_usage(gpu_mem_usage)}/{Utils.format_memory_usage(gpu_mem_max)} ({(gpu_mem_usage * 100 / gpu_mem_max):.2f} %)' if model.device.type == 'cuda' else ''}.")
                 del data, target, output, loss
         
         # Process the losses of this epoch
@@ -413,10 +433,7 @@ if model.device.type == "cuda" else ''}.")
             gpu_mem_usage = torch.cuda.memory_allocated()
             gpu_mem_max = torch.cuda.memory_reserved()
         log.eraseLine(1)
-        log.info(f"Epoch [{epoch+1}/{nb_epoch + prev_epoch}], Train loss: {train_loss}, Eval loss: {eval_loss}. CPU memory used: \
-{Utils.format_memory_usage(cpu_mem_usage)}/{Utils.format_memory_usage(cpu_mem_max)} ({(cpu_mem_usage * 100 / cpu_mem_max):.2f} %){f', \
-GPU memory used: {Utils.format_memory_usage(gpu_mem_usage)}/{Utils.format_memory_usage(gpu_mem_max)} ({(gpu_mem_usage * 100 / gpu_mem_max):.2f} %)' \
-if model.device.type == "cuda" else ''}.")
+        log.info(f"Epoch [{epoch+1}/{nb_epoch + prev_epoch}], Train loss: {train_loss}, Eval loss: {eval_loss}. CPU memory used: {Utils.format_memory_usage(cpu_mem_usage)}/{Utils.format_memory_usage(cpu_mem_max)} ({(cpu_mem_usage * 100 / cpu_mem_max):.2f} %){f', GPU memory used: {Utils.format_memory_usage(gpu_mem_usage)}/{Utils.format_memory_usage(gpu_mem_max)} ({(gpu_mem_usage * 100 / gpu_mem_max):.2f} %)' if model.device.type == 'cuda' else ''}.")
         torch.save(
             {
                 "model_state": model.state_dict(),
@@ -561,14 +578,14 @@ def main() -> None:
     else:
         log.error(f"Cannot execute the program in both quiet and verbose mode.", 1)
 
-    if args.rs is not None:
-        Constants.RANDOM_SEED = args.rs
+    if args.random_seed is not None:
+        Constants.RANDOM_SEED = args.random_seed
         log.info(f"Random seed used: {Constants.RANDOM_SEED}")
-    if args.lne is not None:
-        Constants.DEFAULT_LOG_NORM_EPSILON = args.lne
+    if args.log_epsilon is not None:
+        Constants.DEFAULT_LOG_NORM_EPSILON = args.log_epsilon
         log.info(f"Log-normalization epsilon used: {Constants.DEFAULT_LOG_NORM_EPSILON}")
 
-    writesLog = (args.mf != "None")
+    writesLog = (args.model_folder != "None")
 
     log = Logger(verbose_level=verbose_level, writesLog=writesLog, prints_thread_id=False)
 
@@ -590,48 +607,154 @@ def main() -> None:
     prev_epoch = None
 
     # Model architecture parsing
-    if args.w == None:
-        if args.m == "Transformer":
-            model = TransformerModel(args.i, UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, args.lo,\
-                    args.ro, device, embed_dim=args.z, nb_head=args.a, feedforward_dim=args.f,\
-                    nlayers=args.n, dropout=args.dp, floatType=args.ft, log=log, generator=gpu_generator, trained_on_log_target=args.ln)
-        elif args.m == "BiLSTM":
-            model = BiLSTMModel(args.i, UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, args.lo,\
-                    args.ro, device, embed_dim=args.z, nlayers=args.n, dropout=args.dp, floatType=args.ft, log=log, generator=gpu_generator, trained_on_log_target=args.ln)
-        elif args.m == "Convolution":
-            raise NotImplementedError("TODO")
-            model = ConvolutionModel(args.i, UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, device,\
-                        channels=args.c, kernels_size=args.k, dropout=args.d, floatType=args.p, log=log)
-        elif args.m == "FCC":
-            model = FullyConnectedModel(args.i, UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, device,\
-                                        dropout=args.dp, floatType=args.ft, log=log, generator=gpu_generator,\
-                                        subWindowSize=args.s, predictedInstr=args.p, layer_sizes=args.l)
-        elif args.m == "LinearRegression":
-            hidden_sizes = args.l if len(args.l) > 0 else []
-            model = LinearRegressionModel(UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, hidden_sizes, device,\
-                                          dropout=args.dp, floatType=args.ft, log=log, generator=gpu_generator, trained_on_log_target=args.ln)
-        elif args.m == "ConstantMean":
-            model = ConstantMeanModel(UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, device, floatType=args.ft, log=log)
-        elif args.m == "SimpleRule":
-            model = SimpleRuleModel(UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, device, floatType=args.ft, log=log)
-        elif args.m == "FromTrapez":
-            model = PredFromTrapez(UV.TRUE_INPUT_VECTOR_SIZE, UV.TRUE_LABEL_VECTOR_SIZE, args.i - 1, device, floatType=args.ft, log=log)
+    if args.pretrained_model_path == None:
+        
+        if args.model_type == "Transformer":
+            model = TransformerModel(
+                args.seq_len,
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                args.left_offset,
+                args.right_offset,
+                device,
+                embed_dim=args.embed_dim,
+                nb_head=args.nb_attention_heads,
+                feedforward_dim=args.feed_forward_dim,
+                nlayers=args.nb_layers,
+                dropout=args.dropout,
+                log=log,
+                generator=gpu_generator,
+                trained_on_log_target=args.loss_log_norm
+            )
+        
+        elif args.model_type == "BiLSTM":
+            model = BiLSTMModel(
+                args.seq_len,
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                args.left_offset,
+                args.right_offset,
+                device,
+                embed_dim=args.embed_dim,
+                nlayers=args.nb_layers,
+                dropout=args.dropout,
+                log=log,
+                generator=gpu_generator,
+                trained_on_log_target=args.loss_log_norm
+            )
+        
+        elif args.model_type == "Mamba":
+            model = MambaModel(
+                args.seq_len,
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                args.left_offset,
+                args.right_offset,
+                device,
+                embed_dim=args.embed_dim,
+                nlayers=args.nb_layers,
+                dState=args.d_state,
+                dConv=args.d_conv,
+                expand=args.expand,
+                dropout=args.dropout,
+                log=log,
+                generator=gpu_generator,
+                trained_on_log_target=args.loss_log_norm
+            )
+
+        elif args.model_type == "PatchTST":
+            model = PatchTSTModel(
+                args.seq_len,
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                args.left_offset,
+                args.right_offset,
+                device,
+                embed_dim=args.embed_dim,
+                nlayers=args.nb_layers,
+                patch_len=args.patch_length,
+                stride=args.stride,
+                n_heads=args.nb_attention_heads,
+                d_ff=args.feed_forward_dim,
+                dropout=args.dropout,
+                floatType=torch.float32,
+                log=log,
+                generator=gpu_generator,
+                trained_on_log_target=args.loss_log_norm
+            )
+
+        elif args.model_type == "iTransformer":
+            model = iTransformerModel(
+                args.seq_len,
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                args.left_offset,
+                args.right_offset,
+                device,
+                embed_dim=args.embed_dim,
+                nb_head=args.nb_attention_heads,
+                feedforward_dim=args.feed_forward_dim,
+                nlayers=args.nb_layers,
+                dropout=args.dropout,
+                log=log,
+                generator=gpu_generator,
+                trained_on_log_target=args.loss_log_norm
+            )
+        
+        elif args.model_type == "LinearRegression":
+            hidden_sizes = args.linear_hidden_sizes if len(args.linear_hidden_sizes) > 0 else []
+            model = LinearRegressionModel(
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                hidden_sizes,
+                device,
+                dropout=args.dropout,
+                log=log,
+                generator=gpu_generator,
+                trained_on_log_target=args.loss_log_norm
+            )
+        
+        elif args.model_type == "ConstantMean":
+            model = ConstantMeanModel(
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                device,
+                log=log
+            )
+        
+        elif args.model_type == "FromTrapez":
+            model = PredFromTrapez(
+                UV.TRUE_INPUT_VECTOR_SIZE,
+                UV.TRUE_LABEL_VECTOR_SIZE,
+                args.seq_len - 1,
+                device,
+                log=log
+            )
+    
         optimizer = None
+    
     else: # A model's weights were given as argument, parses the architecture based on the file name
-        model, lossFunction, prev_epoch, optimizer = Utils.parseModelArchitecture(args.w, device, args.ft, args.dp, args.ne, log)
-    filename = f"{model.getFilename()}_seed-{Constants.RANDOM_SEED}"
+        model, lossFunction, prev_epoch, optimizer = Utils.parseModelArchitecture(args.pretrained_model_path, device, torch.float32, args.dropout, args.nb_epoch, log)
+
+    if args.forced_file_name is None:
+        filename = f"{model.getFilename()}_seed-{Constants.RANDOM_SEED}"
+    else:
+        filename = args.forced_file_name
 
     needsSpecialLoss = all([v in UV.SELECTED_INPUTS for v in [6, 7]]) and UV.addDeltaCoordsAndAngle == UV.UPDATING_FUNCTIONS[-1] and UV.SELECTED_LABELS == [1]
+
+    if needsSpecialLoss and not model.right_offset + 1 == model.nbInstrPerSample:
+        log.warning(f"Detected the need for the special start velocity only MSE loss function, but the prediction model right offset is not {model.nbInstrPerSample - 1}!")
 
     if lossFunction is None:
         if needsSpecialLoss:
             lossFunction = Utils.StartVelOnlyLoss(
                 device=device,
                 dtype=model.floatType,
-                lambda_1=Constants.STARTVELLOSS_LAMBDA1,
-                lambda_2=Constants.STARTVELLOSS_LAMBDA2,
-                lambda_3=Constants.STARTVELLOSS_LAMBDA3,
-                lambda_4=Constants.STARTVELLOSS_LAMBDA4,
+                lambda_1=args.lambda_1,
+                lambda_2=args.lambda_2,
+                lambda_3=args.lambda_3,
+                lambda_4=args.lambda_4,
                 left_offset=0,
                 right_offset=model.right_offset
             )
@@ -642,16 +765,16 @@ def main() -> None:
                 model.label_vector_size,
                 model.device,
                 model.floatType,
-                loss_function=args.lf,
-                log_normalization=args.ln,
-                kendall_multi_task=args.kl,
-                alpha=args.ea,
-                beta=args.eb
+                loss_function=args.loss_type,
+                log_normalization=args.loss_log_norm,
+                kendall_multi_task=args.loss_kendall,
+                alpha=args.task_alpha,
+                beta=args.task_beta
                 )
     if prev_epoch is None:
         prev_epoch = 0
-    if optimizer is None and not (args.m =="ConstantMean" or args.m == "SimpleRule" or args.m == "FromTrapez"):
-        optimizer = torch.optim.Adam(list(model.parameters()) + list(lossFunction.parameters()), lr=args.lr)
+    if optimizer is None and not (args.model_type =="ConstantMean" or args.model_type == "FromTrapez"):
+        optimizer = torch.optim.Adam(list(model.parameters()) + list(lossFunction.parameters()), lr=args.learning_rate)
     model.summary()
     log.info(f"Loss setup: function used = {lossFunction.lossName} ; does log normalization = {lossFunction.log_normalization} (with log norm epsilon = {Constants.DEFAULT_LOG_NORM_EPSILON}); uses Kendall's multi task weighting = {lossFunction.multi_task} ; epoch task weighting alpha = {lossFunction.alpha} ; epoch task weighting beta = {lossFunction.beta}")
     log.info(f"Selected input vector indexes: {UV.SELECTED_INPUTS} (if None, all are retained)")
@@ -663,41 +786,103 @@ def main() -> None:
     # Datasets loading
     log.info("Started building the dataset(s).")
     start_time = time.time()
-    train_dataset_full = vd.VectorDataset(args.train_source, model.nbInstrPerSample, Constants.DEFAULT_INPUT_SIZE, Constants.DEFAULT_LABEL_SIZE, \
-                                                        model.left_offset, model.right_offset, device, floatType=args.ft, log=log, \
-                                                        random_seed=Constants.RANDOM_SEED, \
-                                                        masked_inputs=UV.SELECTED_INPUTS, masked_labels=UV.SELECTED_LABELS, \
-                                                        append_input_vectors=UV.UPDATING_FUNCTIONS)
+    train_dataset_full = vd.VectorDataset(
+        args.train_dataset,
+        model.nbInstrPerSample,
+        Constants.DEFAULT_INPUT_SIZE,
+        Constants.DEFAULT_LABEL_SIZE,
+        model.left_offset,
+        model.right_offset,
+        device,
+        log=log,
+        random_seed=Constants.RANDOM_SEED,
+        masked_inputs=UV.SELECTED_INPUTS,
+        masked_labels=UV.SELECTED_LABELS,
+        append_input_vectors=UV.UPDATING_FUNCTIONS
+    )
     train_dl_time = time.time() - start_time
-    if args.test_source == "FromTrain":
+
+    if args.test_dataset == "FromTrain":
         train_dataset_full, test_dataset = train_dataset_full.splitDataset(0.8)
-    elif args.test_source != "None":
+    elif args.test_dataset is not None:
         start_time = time.time()
-        test_dataset = vd.VectorDataset(args.test_source, model.nbInstrPerSample, Constants.DEFAULT_INPUT_SIZE, Constants.DEFAULT_LABEL_SIZE, \
-                                                    model.left_offset, model.right_offset, device, floatType=args.ft, log=log, \
-                                                    masked_inputs=UV.SELECTED_INPUTS, masked_labels=UV.SELECTED_LABELS, \
-                                                    append_input_vectors=UV.UPDATING_FUNCTIONS)
+        test_dataset = vd.VectorDataset(
+            args.test_dataset,
+            model.nbInstrPerSample,
+            Constants.DEFAULT_INPUT_SIZE,
+            Constants.DEFAULT_LABEL_SIZE,
+            model.left_offset,
+            model.right_offset,
+            device,
+            log=log,
+            masked_inputs=UV.SELECTED_INPUTS,
+            masked_labels=UV.SELECTED_LABELS,
+            append_input_vectors=UV.UPDATING_FUNCTIONS
+        )
         test_dl_time = time.time() - start_time
-    trainDataset, evalDataset = train_dataset_full.splitDataset(0.8)
-    log.info(f"Done. Took {Utils.format_time(train_dl_time)} for the training dataset\
-{f' and {Utils.format_time(test_dl_time)} for the test dataset.' if args.test_source != 'None' and args.test_source != 'FromTrain' else '.'}")
+
+    if args.valid_dataset is not None:
+        start_time = time.time()
+        evalDataset = vd.VectorDataset(
+            args.valid_dataset,
+            model.nbInstrPerSample,
+            Constants.DEFAULT_INPUT_SIZE,
+            Constants.DEFAULT_LABEL_SIZE,
+            model.left_offset,
+            model.right_offset,
+            device,
+            log=log,
+            random_seed=Constants.RANDOM_SEED,
+            masked_inputs=UV.SELECTED_INPUTS,
+            masked_labels=UV.SELECTED_LABELS,
+            append_input_vectors=UV.UPDATING_FUNCTIONS
+        )
+        valid_dl_time = time.time() - start_time
+    else:
+        trainDataset, evalDataset = train_dataset_full.splitDataset(0.8)
+    
+    log.info(f"Done.")
+    log.info(f"Took {Utils.format_time(train_dl_time)} for the training dataset.")
+    if args.valid_dataset is not None:
+        log.info(f"Took {Utils.format_time(valid_dl_time)} for the validation dataset.")
+    if args.test_dataset is not None and args.test_dataset != "FromTrain":
+        log.info(f"Took {Utils.format_time(test_dl_time)} for the testing dataset.")
     log.emptyLines()
+
     log.info(f"Training dataset summary.")
     trainDataset.summary()
     log.info(f"Validation dataset summary.")
     evalDataset.summary()
-    if args.test_source != "None":
+    if args.test_dataset is not None:
         log.info(f"Test dataset summary.")
         test_dataset.summary()
-    train_dl = td.DataLoader(trainDataset, num_workers=0, batch_sampler=Utils.BatchSampler(len(trainDataset), args.bs, Constants.RANDOM_SEED))
-    eval_dl = td.DataLoader(evalDataset, batch_size=args.bs, shuffle=False, generator=cpu_generator)
-    if args.test_source != "None":
-        test_dl = td.DataLoader(test_dataset, batch_size=args.bs, shuffle=False, generator=cpu_generator)
-    log.notice(f"Train dataset length: {len(trainDataset)} ; eval dataset length: {len(evalDataset)}\
-{f' ; test dataset length: {len(test_dataset)}' if args.test_source != 'None' else ''}")
+
+    # PyTorch dataloaders
+    train_dl = td.DataLoader(
+        trainDataset,
+        batch_sampler=Utils.BatchSampler(
+            len(trainDataset),
+            args.batch_size,
+            Constants.RANDOM_SEED
+        )
+    )
+    eval_dl = td.DataLoader(
+        evalDataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        generator=cpu_generator
+    )
+    if args.test_dataset is not None:
+        test_dl = td.DataLoader(
+            test_dataset,
+            batch_size=args.batch_size,
+            shuffle=False,
+            generator=cpu_generator
+        )
+    log.notice(f"Train dataset length: {len(trainDataset)} ; eval dataset length: {len(evalDataset)}{f' ; test dataset length: {len(test_dataset)}' if args.test_dataset is not None else ''}")
     log.emptyLines()
 
-    loss_folder = "./loss"
+    loss_folder = args.loss_folder
     try:
         os.makedirs(loss_folder)
     except FileExistsError:
@@ -711,20 +896,20 @@ def main() -> None:
     os.makedirs("./tmp/last_batch/", exist_ok=True)
     
     # Training
-    if not (args.m =="ConstantMean" or args.m == "SimpleRule" or args.m == "FromTrapez"):
+    if not (args.model_type =="ConstantMean" or args.model_type == "FromTrapez"):
         with open(loss_name, 'w+') as f:
             if not needsSpecialLoss:
                 f.write(f"Epoch,Train loss,{','.join([f'Train value {i + 1} loss' for i in range(model.label_vector_size)])}")
                 f.write(f",Eval loss,{','.join([f'Eval value {i + 1} loss' for i in range(model.label_vector_size)])}\n")
             else:
-                f.write(f"Epoch,Train loss,{','.join([f'Train value {i + 1} loss' for i in range(Constants.DEFAULT_LABEL_SIZE)])}")
-                f.write(f",Eval loss,{','.join([f'Eval value {i + 1} loss' for i in range(Constants.DEFAULT_LABEL_SIZE)])}\n")
+                f.write(f"Epoch,Train loss,{','.join([f'Train loss penalty {i + 1}' for i in range(4)])}")
+                f.write(f",Eval loss,{','.join([f'Eval loss penalty {i + 1}' for i in range(4)])}\n")
         last_epoch, train_time = trainModel(
             model=model,
             trainLoader=train_dl,
             evalLoader=eval_dl,
-            nb_epoch=args.ne,
-            stop_condition=args.sc,
+            nb_epoch=args.nb_epoch,
+            stop_condition=args.stop_condition,
             modelfile=filename,
             optimizer=optimizer,
             lossFunction=lossFunction,
@@ -737,18 +922,24 @@ def main() -> None:
         last_epoch = 1
 
     # Testing
-    if args.test_source != "None":
+    if args.test_dataset is not None:
         log.info(f"Started predicting on the test dataset with the trained model ...")
         result_csv_file = f"./tmp/test_results_{filename}.csv"
-        (test_loss, predicted, actual), test_time = testModel(model, test_dl, result_csv_file, lossFunction, needsSpecialLoss)
-        log.info(f"Done, testing took {Utils.format_time(test_time)}, test loss : {test_loss}.\n\tPredicted a print time of {Utils.format_time(predicted)} \
-on the full test dataset, while the actual print time is {Utils.format_time(actual)} \
-(on {len(test_dataset) * (test_dataset.right_offset - test_dataset.left_offset)} G-code instructions).")
+
+        (test_loss, predicted, actual), test_time = testModel(
+            model,
+            test_dl,
+            result_csv_file,
+            lossFunction,
+            needsSpecialLoss
+        )
+
+        log.info(f"Done, testing took {Utils.format_time(test_time)}, test loss : {test_loss}.\n\tPredicted a print time of {Utils.format_time(predicted)} on the full test dataset, while the actual print time is {Utils.format_time(actual)} (on {len(test_dataset) * (test_dataset.right_offset - test_dataset.left_offset)} G-code instructions).")
     else:
         log.info(f"No test dataset folder was provided, skipped model testing.")
     
     # Train and test done, save results if asked (loss per epoch, test results, model weights)
-    if args.mf != "None":
+    if args.model_folder != "None":
         test_name = Utils.get_next_versioned_filename(f"./results/batch_tests/test_results_{filename}.csv")
         try:
             os.makedirs("./results/batch_tests", exist_ok=True)
@@ -757,18 +948,19 @@ on the full test dataset, while the actual print time is {Utils.format_time(actu
         except (OSError, PermissionError) as e:
             log.warning("Failed to create the test results folder, CSV file will be saved in the current directory.", e)
             test_name = Utils.get_next_versioned_filename(f"./test_results_{filename}.csv")
-        if args.test_source != "None":
+        if args.test_dataset is not None:
             os.replace(result_csv_file, test_name)
 
         try:
-            os.makedirs(args.mf)
+            model_path = args.model_folder
+            os.makedirs(args.model_folder)
         except FileExistsError:
             pass
         except (OSError, PermissionError) as e:
             log.warning("Failed to created the save folder, model will be saved in the current directory.", e)
-            args.mf = "./"
+            model_path = "./"
         finally:
-            model_path = Utils.get_next_versioned_filename(os.path.join(args.mf, filename + ".pt"))
+            model_path = Utils.get_next_versioned_filename(os.path.join(model_path, filename + ".pt"))
         try:
             torch.save(
                 {
@@ -788,7 +980,7 @@ on the full test dataset, while the actual print time is {Utils.format_time(actu
                 },
                 model_path
                 )
-            log.info(f"Model was successfully saved in the {args.mf} directory.")
+            log.info(f"Model was successfully saved as {model_path}")
         except BaseException as e:
             log.warning("Failed to save the model.", e)
     else:

@@ -150,8 +150,8 @@ class VectorDataset(Dataset):
             except AssertionError as e:
                 self.log.error(f"The given masking label indexes ({self.masked_labels}) is not correct.", 1, e)
             # Test if the given functions used to add values to the vectors generate tensors of the correct shape
-            __test_input = torch.randn(2, self.nbInstrPerSample, inputVectorSize)
-            __test_label = torch.randn(2, rightOffset - leftOffset, labelVectorSize)
+            __test_input = torch.randn(2, self.nbInstrPerSample, inputVectorSize, device=self.device)
+            __test_label = torch.randn(2, rightOffset - leftOffset, labelVectorSize, device=self.device)
             __nb_added_values_input = 0
             __nb_added_values_label = 0
             for func in self.append_input_vectors:
@@ -214,7 +214,11 @@ class VectorDataset(Dataset):
                 if "Binary file name" not in self.__metadata.columns:
                     self.log.error(f"The given CSV metadata file path does not seem to be the metadata of a dataset: it does not contain a \"Binary file name\" column.", 1)
                 self.__column = column
-                self.__valueType = self.__metadata[self.__column].dtype
+                dtype = self.__metadata[self.__column].dtype
+                if pd.api.types.is_string_dtype(dtype):
+                    self.__valueType = str
+                else:
+                    self.__valueType = dtype
                 self.__npValues = np.array(values, dtype=self.__valueType)
             else:
                 self.__metadata = None
@@ -358,7 +362,7 @@ class VectorDataset(Dataset):
         del nb_lines, nb_samples
         return 1
     
-    def splitDataset(self, proportion: float) -> tuple[Dataset, Dataset]:
+    def splitDataset(self, proportion: float) -> tuple[Self, Self]:
         """
         Splits the global Dataset into 2 different sub datasets.
         
@@ -586,25 +590,24 @@ class VectorDataset(Dataset):
             file_index = self.__getFileIndex(self.__startIndex + idx)
             input, label = self.__getSampleFromFileIndex(self.__filenames[file_index], file_index, self.__startIndex + idx)
             if self.includeUnchangedVectors:
-                baseI = torch.zeros_like(input, device=torch.device("cpu"))
-                baseL = torch.zeros_like(label, device=torch.device("cpu"))
+                baseI = torch.zeros_like(input, device=self.device, dtype=self.floatType)
+                baseL = torch.zeros_like(label, device=self.device, dtype=self.floatType)
                 baseI.copy_(input, non_blocking=True)
                 baseL.copy_(label, non_blocking=True)
             input, label = self.__updateVectors(input.unsqueeze(0), label.unsqueeze(0))
-            return input.squeeze(), label.squeeze()
         else:
             actual_index = self.__copyFrom.__getFileIndex(self.__startIndex + idx)
             input, label = self.__copyFrom.__getSampleFromFileIndex(self.__copyFrom.__filenames[actual_index], actual_index, self.__startIndex + idx)
             if self.includeUnchangedVectors:
-                baseI = torch.zeros_like(input, device=torch.device("cpu"))
-                baseL = torch.zeros_like(label, device=torch.device("cpu"))
+                baseI = torch.zeros_like(input, device=self.device, dtype=self.floatType)
+                baseL = torch.zeros_like(label, device=self.device, dtype=self.floatType)
                 baseI.copy_(input, non_blocking=True)
                 baseL.copy_(label, non_blocking=True)
             input, label = self.__updateVectors(input.unsqueeze(0), label.unsqueeze(0))
-            if not self.includeUnchangedVectors:
-                return input.squeeze(), label.squeeze()
-            else:
-                return input.squeeze(), label.squeeze(), baseI, baseL
+        if not self.includeUnchangedVectors:
+            return input.squeeze(), label.squeeze()
+        else:
+            return input.squeeze(), label.squeeze(), baseI, baseL
 
     def __getitems__(self, l_idx: list[int]) -> list[tuple[torch.Tensor, torch.Tensor]] | list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]:
         """
@@ -680,8 +683,8 @@ class VectorDataset(Dataset):
                 raise e
             
             if self.includeUnchangedVectors:
-                baseI = torch.zeros_like(data, device=torch.device("cpu"))
-                baseL = torch.zeros_like(label, device=torch.device("cpu"))
+                baseI = torch.zeros_like(data, device=self.device, dtype=self.floatType)
+                baseL = torch.zeros_like(label, device=self.device, dtype=self.floatType)
                 baseI.copy_(data, non_blocking=True)
                 baseL.copy_(label, non_blocking=True)
 
@@ -714,8 +717,8 @@ class VectorDataset(Dataset):
                 new_start = - line_size * self.left_offset
                 data, label = self.__readBinaryBlock(to_use.__filenames[start_file_index + j], new_start, new_block_size, line_size)
                 if self.includeUnchangedVectors:
-                    baseI = torch.zeros_like(data, device=torch.device("cpu"))
-                    baseL = torch.zeros_like(label, device=torch.device("cpu"))
+                    baseI = torch.zeros_like(data, device=self.device, dtype=self.floatType)
+                    baseL = torch.zeros_like(label, device=self.device, dtype=self.floatType)
                     baseI.copy_(data, non_blocking=True)
                     baseL.copy_(label, non_blocking=True)
                 # Update vectors if needed

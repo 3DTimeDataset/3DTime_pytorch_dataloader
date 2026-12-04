@@ -55,24 +55,17 @@ params = {
 
 def arguments(parser: argparse.ArgumentParser) -> None:
     # Global arguments
-    parser.add_argument('-v', '--verbose', required=False, action='count', default=0, \
-                    help=f"Verbose level argument, if none specified, verbose level is 0, adds one to the latter for each time this argument is specified")
-    parser.add_argument('-q', '--quiet', required=False, action='count', default=0, \
-                    help=f"Quiet level argument, if none specified, verbose level is 0, subtracts one to the latter for each time this argument is specified")
+    parser.add_argument('-v', '--verbose', required=False, action='count', default=0, help=f"verbose level argument, if none specified, verbose level is 0, adds one to the latter for each time this argument is specified")
+    parser.add_argument('-q', '--quiet', required=False, action='count', default=0, help=f"quiet level argument, if none specified, verbose level is 0, subtracts one to the latter for each time this argument is specified")
     
     # Optionnal arguments
-    parser.add_argument('-o', required=False, default="./results/", metavar="result_output_dir", type=str, \
-                        help=f"Result output directory, default is './results/' (will not save if 'None')")
-    parser.add_argument('-l', required=False, default=0, metavar="label_vector_value", type=int, \
-                        help=f"Label vector index value (aka which label vector to sum, and map for decile MSE), default is 0 max is \
-{UV.TRUE_LABEL_VECTOR_SIZE - 1}")
+    parser.add_argument('--output-dir', dest="output_dir", required=False, default="./results/", metavar="PATH", type=str, help=f"result output directory, default is './results/' (will not save if 'None')")
+    parser.add_argument('--filename', dest="filename", required=False, default=None, metavar="STR", type=str, help=f"use this flag to replace the automatic file name for the result file")
+    parser.add_argument('--tested-index', dest="tested_index", required=False, default=0, metavar="INT", type=int, help=f"label vector index value to test for total sum comparison, and file level MAPE, default is 0 max is {UV.TRUE_LABEL_VECTOR_SIZE - 1}")
     
-    # Data arguments, mandatory and positional
-    parser.add_argument("data_source", type=str, \
-                    help="Path to the data (single file or folder, only files in the DAT format will be used).")
-    parser.add_argument("model_path", type=str, \
-                    help="Path to the saved Pytorch model.")
-    
+    # Data arguments, mandatory
+    parser.add_argument("--data-source", dest="data_source", type=str, metavar="PATH", help="path to the data (single file or folder)")
+    parser.add_argument("--model-path", dest="model_path", metavar="PATH", type=str, help="path to the trained prediction model")
 
 def parse(parser: argparse.ArgumentParser) -> argparse.Namespace:
     args = parser.parse_args()
@@ -80,8 +73,6 @@ def parse(parser: argparse.ArgumentParser) -> argparse.Namespace:
         log.error(f"Could not find the provided data source: {args.data_source}", 1)
     if not os.path.isfile(args.model_path):
         log.error(f"Could not find the provided model path: {args.model_path}", 1)
-    if not (0 <= args.l < UV.TRUE_LABEL_VECTOR_SIZE):
-        log.error(f"Label vector value must be within [0; {UV.TRUE_LABEL_VECTOR_SIZE}[", 1)
     return args
 
 def predictFile(model: nn.Module, file_path: str, label_idx: int) -> tuple[Tensor, Tensor, float, float, float]:
@@ -116,15 +107,15 @@ def predictFile(model: nn.Module, file_path: str, label_idx: int) -> tuple[Tenso
     total_instr_sape_sum = torch.zeros((len(dataloader), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device, dtype=model.floatType)
     ssres_sum: torch.Tensor = torch.zeros((len(dataloader), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device)
     sstot_sum: torch.Tensor = torch.zeros((len(dataloader), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device)
-    all_se: torch.Tensor = torch.zeros((len(dataloader), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device, dtype=model.floatType)
     all_ae: torch.Tensor = torch.zeros((len(dataloader), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device, dtype=model.floatType)
+    all_sape_squared: torch.Tensor = torch.zeros((len(dataloader), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device, dtype=model.floatType)
     if UV.SELECTED_LABELS is not None:
         mean_values = torch.tensor([Constants.DEFAULT_LABEL_MEAN_VALUES[i] for i in UV.SELECTED_LABELS], dtype=torch.float32, device=model.device)
     else:
         mean_values = torch.tensor(Constants.DEFAULT_LABEL_MEAN_VALUES, dtype=torch.float32, device=model.device)
     total_instr_count = 0
     epsilon = torch.scalar_tensor(Constants.DEFAULT_DIVISION_BY_ZERO_EPSILON, device=model.device, dtype=model.floatType)
-    with torch.no_grad():
+    with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16):
         model.eval()
         start_time = time.time()
         for i, batch in enumerate(dataloader):
@@ -155,11 +146,11 @@ def predictFile(model: nn.Module, file_path: str, label_idx: int) -> tuple[Tenso
                 torch.zeros_like(den),
                 num / den
             )
-            #all_sape = ((output - target).abs() / ((output.abs() + target.abs() + epsilon) / 2))
             ssres_sum[i] = ((target - output).square()).sum(dim=(0, 1))
             sstot_sum[i] = ((target - mean_values).square()).sum(dim=(0, 1))
             all_ae[i] = ((target - output).abs()).sum(dim=(0, 1))
             total_instr_sape_sum[i] = all_sape.sum(dim=(0, 1))
+            all_sape_squared[i] = (all_sape * 200.0).square().sum(dim=(0, 1))
             # boxplot code
             # target_vals = target[:, :, label_idx].reshape(-1).cpu().numpy()
             # sape_vals = (all_sape[:, :, label_idx] * 100).reshape(-1).cpu().numpy()
@@ -175,11 +166,24 @@ def predictFile(model: nn.Module, file_path: str, label_idx: int) -> tuple[Tenso
     ssres_sum = ssres_sum.sum(dim=0).squeeze()
     sstot_sum = sstot_sum.sum(dim=0).squeeze()
     all_ae = all_ae.sum(dim=0).squeeze()
+    all_sape_squared = all_sape_squared.sum(dim=0).squeeze()
     total_instr_sape_sum = total_instr_sape_sum.sum(dim=0).squeeze()
     prediction = torch.sum(total_pred)
     label = torch.sum(total_label)
     percent_error = (prediction.item() * 100 / label.item() - 100)
-    return prediction, label, percent_error, build_time, process_time, total_instr_sape_sum, total_instr_count, ssres_sum, sstot_sum, all_ae
+    return (
+            prediction,
+            label,
+            percent_error,
+            build_time,
+            process_time,
+            total_instr_sape_sum,
+            total_instr_count,
+            ssres_sum,
+            sstot_sum,
+            all_ae,
+            all_sape_squared
+        )
 
 def main() -> None:
     # Main variables initialization
@@ -214,16 +218,25 @@ def main() -> None:
     log.info(f"Used input vector updating functions: {funcs}")
     log.emptyLines()
 
-    if not os.path.isdir(args.o):
-        os.makedirs(args.o)
+    if not (0 <= args.tested_index < UV.TRUE_LABEL_VECTOR_SIZE):
+        log.error(f"Label vector value must be within [0; {UV.TRUE_LABEL_VECTOR_SIZE}[", 1)
+
+    if not os.path.isdir(args.output_dir) and args.output_dir != "None":
+        os.makedirs(args.output_dir)
 
     if os.path.isfile(args.data_source):
-        file_res = predictFile(model, args.data_source, args.l)
+        file_res = predictFile(model, args.data_source, args.tested_index)
         log.info(f"Predicted {Utils.format_time(file_res[0].item())} print time (actual: {Utils.format_time(file_res[1].item())}), \
 which equates to {file_res[2]}% error.")
         log.info(f"Took {Utils.format_time(file_res[4])} to process")
     else:
-        csv_file = Utils.get_next_versioned_filename(os.path.join(args.o, f"testingResults_{model.getFilename()}_labelIdx-{args.l}.csv"))
+        if args.output_dir != "None":
+            if args.filename is None:
+                csv_file = Utils.get_next_versioned_filename(os.path.join(args.output_dir, f"testingResults_{model.getFilename()}_labelIdx-{args.tested_index}.csv"))
+            else:
+                csv_file = Utils.get_next_versioned_filename(os.path.join(args.output_dir, args.filename))
+        else:
+            csv_file = "./tmp/toDelete.csv"
         path = f"{args.data_source}/**/*.dat"
         filenames = glob(path, recursive=True)
         log.info(f"Found {len(filenames)} files to predict.")
@@ -233,9 +246,12 @@ which equates to {file_res[2]}% error.")
         ssres_sums: torch.Tensor = torch.zeros((len(filenames), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device)
         sstot_sums: torch.Tensor = torch.zeros((len(filenames), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device)
         ae_all: torch.Tensor = torch.zeros((len(filenames), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device)
+        sape_squared_all: torch.Tensor = torch.zeros((len(filenames), UV.TRUE_LABEL_VECTOR_SIZE), device=model.device)
         total_instr_count = 0
         j = 0
         with open(csv_file, 'w+') as f:
+            # Placeholder prediction, because some trained models (like mamba) can take up to 20 seconds just to initialize
+            _ = predictFile(model, filenames[0], args.tested_index)
             start_time = time.time()
             f.write(f"Binary file name,Predicted time (s),Label time (s),Percentage error (%),Dataset build time (s),Prediction time (s)\n")
             log.emptyLines(verbose_level=1)
@@ -243,7 +259,7 @@ which equates to {file_res[2]}% error.")
                 log.eraseLine(verbose_level=1)
                 log.debug(f"Predicting file [{i + 1}/{len(filenames)}] {file} ...")
                 try:
-                    file_res = predictFile(model, file, args.l)
+                    file_res = predictFile(model, file, args.tested_index)
                     f.write(f"{os.path.split(file)[1]},")
                     f.write(f"{','.join([f'{v:.6f}' for v in file_res[0:5]])}\n")
                     predict_times[j] = file_res[0]
@@ -252,6 +268,7 @@ which equates to {file_res[2]}% error.")
                     ssres_sums[i] += file_res[7]
                     sstot_sums[i] += file_res[8]
                     ae_all[i] += file_res[9]
+                    sape_squared_all[i] += file_res[10]
                     total_instr_count += file_res[6]
                     j += 1
                 except BaseException as e:
@@ -261,7 +278,13 @@ which equates to {file_res[2]}% error.")
                 f.flush()
             log.eraseLine(verbose_level=1)
             processing_time = time.time() - start_time
-            true_smape = (2 * total_instr_sape_sum.sum(dim=0) / total_instr_count) * 100
+            total_sape_sum = total_instr_sape_sum.sum(dim=0)
+            total_sape_squared = sape_squared_all.sum(dim=0)
+            true_smape = (2 * total_sape_sum / total_instr_count) * 100
+            sape_variance = (total_sape_squared - total_instr_count * true_smape.square()) / (total_instr_count)
+            file_mape = torch.where(label_times != 0, (predict_times - label_times).abs() / label_times * 100, torch.zeros_like(label_times))
+            mean_file_mape = file_mape.mean()
+            file_mape_variance = (file_mape.var(unbiased=True) if file_mape.numel() > 1 else torch.tensor(0.0, device=file_mape.device))
             square_error_sum = ssres_sums.sum(dim=0)
             r2_score = 1 - (square_error_sum/ sstot_sums.sum(dim=0))
             mse = square_error_sum / total_instr_count
@@ -289,13 +312,15 @@ which equates to {file_res[2]}% error.")
             # processing_time = time.time() - start_time
             # log.info(f"Done. Took {Utils.format_time(processing_time)}")
             # log.notice(f"Theoretical sMAPE based on the processed boxplots: {sub_mean_sum / sub_sum:.2f}%")
-            log.info(f"Predicted a total print time of {Utils.format_time(predict_times.sum().item())}, \
-when the label time is {Utils.format_time(label_times.sum().item())}.")
+            log.info(f"Predicted a total print time of {Utils.format_time(predict_times.sum().item())}, when the label time is {Utils.format_time(label_times.sum().item())}.")
+            log.info(f"Full G-code file prediction MAPE is: {mean_file_mape.item():.4f}%")
+            log.info(f"Full G-code file prediction MAPE standard deviation is: {file_mape_variance.sqrt().item():.4f}%")
             log.info(f"Each label vector value sMAPE is, for the full dataset: {', '.join([f'{v:.4f}%' for v in true_smape.tolist()])}")
+            log.info(f"Instruction sMAPE standard deviation is: {', '.join([f'{v:.4f}%' for v in sape_variance.sqrt().tolist()])}")
             log.info(f"Each label vector value R2 score is, for the full dataset: {', '.join([f'{v:.4f}' for v in r2_score.tolist()])}")
             log.info(f"Each label vector value MSE is, for the full dataset: {', '.join([f'{v:.6f}' for v in mse.tolist()])}")
             log.info(f"Each label vector value MAE is, for the full dataset: {', '.join([f'{v:.6f}' for v in mae.tolist()])}")
-            if args.o == "None":
+            if args.output_dir == "None":
                 os.remove(csv_file)
 
 if __name__ == "__main__":
