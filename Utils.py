@@ -14,15 +14,17 @@ import torch
 from torch import nn
 from torch.utils.data import Sampler
 from math import ceil, log2, exp
+from warnings import warn
+from inspect import isfunction
 import Constants
 import REPET.UpdateVectors as UV
 from REPET.TransformerModel import *
 from REPET.BiLSTMModel import *
-from REPET.ConvolutionModel import *
-from REPET.FullyConnectedModel import *
+from REPET.MambaModel import *
+from REPET.PatchTSTModel import *
+from REPET.iTransformerModel import *
 from REPET.smallerModels.LinearRegression import *
 from REPET.smallerModels.constantMeanPrediction import *
-from REPET.smallerModels.SimpleRulePrediction import *
 from REPET.smallerModels.FixedPredFromTrapez import *
 
 ################################################################################################################
@@ -136,8 +138,8 @@ class StartVelOnlyLoss(nn.Module):
 			raise WrongVectorUpdates(f"For a model to have a simple rule prediction head, the vector updating function `addDeltaCoordsAndAngle` must be last in the `UPDATING_FUNCTIONS` list in `UpdateVectors.py` script.")
 
 	def forward(self, output: torch.Tensor, target: torch.Tensor, inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-		output = output.squeeze()
-		target = target.squeeze()
+		output = output.squeeze(dim=-1)
+		target = target.squeeze(dim=-1)
 		cond1 = self.log_sigma[0] * torch.relu(-output)
 		cond2 = self.log_sigma[1] * torch.relu(output - inputs[: , self.left_offset:self.right_offset, self.target_speed_index] / 60)
 
@@ -146,7 +148,6 @@ class StartVelOnlyLoss(nn.Module):
 
 		justE = (inputs[..., self.seg_len_index] < 1e-12).logical_and(inputs[..., self.delta_x_index] < 1e-12).logical_and(inputs[..., self.delta_y_index] < 1e-12).logical_and(inputs[..., self.delta_z_index] < 1e-12)
 		b_idx, t_idx = justE.nonzero(as_tuple=True)
-		inputs[b_idx, t_idx, self.extr_len_index] = inputs[b_idx, t_idx, self.extr_len_index]
 		accel[b_idx, t_idx] = self.e_accel
 		decel[b_idx, t_idx] = self.e_decel
 
@@ -248,8 +249,14 @@ class LossFunction(nn.Module):
 		- the total loss, as a pytorch scalar
 		- the individual losses for all tasks, as a pytorch tensor
 		"""
-		assert(output.shape[-1] == self.num_tasks)
-		assert(output.shape == target.shape)
+		try:
+			assert(output.shape[-1] == self.num_tasks)
+			assert(output.shape == target.shape)
+		except AssertionError as e:
+			e.add_note(f"Output shape: {output.shape}")
+			e.add_note(f"Target shape: {target.shape}")
+			e.add_note(f"Number of task(s): {self.num_tasks}")
+			raise e
 
 		result = torch.zeros(output.shape[-1], dtype=output.dtype, device=output.device)
 		individual_raw = torch.zeros(output.shape[-1], dtype=output.dtype, device=output.device)
@@ -525,23 +532,68 @@ def parseModelArchitecture(
 						trained_on_log_target=__getDictValue(checkpoint["model_state"], "trainedOnLogTarget", Constants.DEFAULT_LOSS_LOG_NORM),
 						simple_rule_head=(has_simple_rule_pred_head and is_for_test)
 						)
-		elif checkpoint["model_state"]["modelType"] == "Convolution":
-			raise NotImplementedError("TODO")
-		elif checkpoint["model_state"]["modelType"] == "FullyConnected":
-			model = FullyConnectedModel(
-						__getDictValue(checkpoint["model_state"], "instrPerSample", Constants.FCC_DICT),
-						__getDictValue(checkpoint["model_state"], "inputVectorSize", Constants.FCC_DICT),
-						__getDictValue(checkpoint["model_state"], "labelVectorSize", Constants.FCC_DICT),
+		elif checkpoint["model_state"]["modelType"] == "Mamba":
+			model = MambaModel(
+						__getDictValue(checkpoint["model_state"], "instrPerSample", Constants.MAMBA_DICT),
+						__getDictValue(checkpoint["model_state"], "inputVectorSize", Constants.MAMBA_DICT),
+						__getDictValue(checkpoint["model_state"], "labelVectorSize", Constants.MAMBA_DICT),
+						__getDictValue(checkpoint["model_state"], "leftOffset", Constants.MAMBA_DICT),
+						__getDictValue(checkpoint["model_state"], "rightOffset", Constants.MAMBA_DICT),
 						device,
-						subWindowSize=__getDictValue(checkpoint["model_state"], "subWindowSize", Constants.FCC_DICT),
-						predictedInstr=__getDictValue(checkpoint["model_state"], "predictedInstr", Constants.FCC_DICT),
-						layer_sizes=__getDictValue(checkpoint["model_state"], "layerSizes", Constants.FCC_DICT),
+						embed_dim=__getDictValue(checkpoint["model_state"], "embedDim", Constants.MAMBA_DICT),
+						nlayers=__getDictValue(checkpoint["model_state"], "nbLayer", Constants.MAMBA_DICT),
+						dState=__getDictValue(checkpoint["model_state"], "dState", Constants.MAMBA_DICT),
+						dConv=__getDictValue(checkpoint["model_state"], "dConv", Constants.MAMBA_DICT),
+						expand=__getDictValue(checkpoint["model_state"], "expand", Constants.MAMBA_DICT),
 						dropout=dropout,
 						floatType=floatType,
 						log=log,
 						generator=None,
 						init_weights=False,
-						trained_on_log_target=__getDictValue(checkpoint["model_state"], "trainedOnLogTarget", Constants.DEFAULT_LOSS_LOG_NORM)
+						trained_on_log_target=__getDictValue(checkpoint["model_state"], "trainedOnLogTarget", Constants.DEFAULT_LOSS_LOG_NORM),
+						simple_rule_head=(has_simple_rule_pred_head and is_for_test)
+						)
+		elif checkpoint["model_state"]["modelType"] == "PatchTST":
+			model = PatchTSTModel(
+						__getDictValue(checkpoint["model_state"], "instrPerSample", Constants.PATCHTST_DICT),
+						__getDictValue(checkpoint["model_state"], "inputVectorSize", Constants.PATCHTST_DICT),
+						__getDictValue(checkpoint["model_state"], "labelVectorSize", Constants.PATCHTST_DICT),
+						__getDictValue(checkpoint["model_state"], "leftOffset", Constants.PATCHTST_DICT),
+						__getDictValue(checkpoint["model_state"], "rightOffset", Constants.PATCHTST_DICT),
+						device,
+						embed_dim=__getDictValue(checkpoint["model_state"], "embedDim", Constants.PATCHTST_DICT),
+						nlayers=__getDictValue(checkpoint["model_state"], "nbLayer", Constants.PATCHTST_DICT),
+						patch_len=__getDictValue(checkpoint["model_state"], "patchLen", Constants.PATCHTST_DICT),
+						stride=__getDictValue(checkpoint["model_state"], "stride", Constants.PATCHTST_DICT),
+						n_heads=__getDictValue(checkpoint["model_state"], "nHeads", Constants.PATCHTST_DICT),
+						d_ff=__getDictValue(checkpoint["model_state"], "dFF", Constants.PATCHTST_DICT),
+						dropout=dropout,
+						floatType=floatType,
+						log=log,
+						generator=None,
+						init_weights=False,
+						trained_on_log_target=__getDictValue(checkpoint["model_state"], "trainedOnLogTarget", Constants.DEFAULT_LOSS_LOG_NORM),
+						simple_rule_head=(has_simple_rule_pred_head and is_for_test)
+						)
+		elif checkpoint["model_state"]["modelType"] == "iTransformer":
+			model = iTransformerModel(
+						__getDictValue(checkpoint["model_state"], "instrPerSample", Constants.TRANSFORMER_DICT),
+						__getDictValue(checkpoint["model_state"], "inputVectorSize", Constants.TRANSFORMER_DICT),
+						__getDictValue(checkpoint["model_state"], "labelVectorSize", Constants.TRANSFORMER_DICT),
+						__getDictValue(checkpoint["model_state"], "leftOffset", Constants.TRANSFORMER_DICT),
+						__getDictValue(checkpoint["model_state"], "rightOffset", Constants.TRANSFORMER_DICT),
+						device,
+						embed_dim=__getDictValue(checkpoint["model_state"], "embedDim", Constants.TRANSFORMER_DICT),
+						nb_head=__getDictValue(checkpoint["model_state"], "headCount", Constants.TRANSFORMER_DICT),
+						feedforward_dim=__getDictValue(checkpoint["model_state"], "fForwardDim", Constants.TRANSFORMER_DICT),
+						nlayers=__getDictValue(checkpoint["model_state"], "nbLayer", Constants.TRANSFORMER_DICT),
+						dropout=dropout,
+						floatType=floatType,
+						log=log,
+						generator=None,
+						init_weights=False,
+						trained_on_log_target=__getDictValue(checkpoint["model_state"], "trainedOnLogTarget", Constants.DEFAULT_LOSS_LOG_NORM),
+						simple_rule_head=(has_simple_rule_pred_head and is_for_test)
 						)
 		elif checkpoint["model_state"]["modelType"] == "LinearRegression":
 			model = LinearRegressionModel(
@@ -566,14 +618,6 @@ def parseModelArchitecture(
 						log=log,
 						simple_rule_head=(has_simple_rule_pred_head and is_for_test)
 						)
-		elif checkpoint["model_state"]["modelType"] == "SimpleRule":
-			model = SimpleRuleModel(
-						__getDictValue(checkpoint["model_state"], "inputVectorSize", Constants.LINEAR_DICT),
-						__getDictValue(checkpoint["model_state"], "labelVectorSize", Constants.LINEAR_DICT),
-						device,
-						floatType=floatType,
-						log=log
-			)
 		elif checkpoint["model_state"]["modelType"] == "FromTrapez":
 			model = PredFromTrapez(
 						__getDictValue(checkpoint["model_state"], "inputVectorSize", Constants.LINEAR_DICT),
@@ -584,7 +628,7 @@ def parseModelArchitecture(
 						log=log
 			)
 		else:
-			raise ValueError(f"Unknown model type: {checkpoint["model_state"]["modelType"]}")
+			raise ValueError(f"Unknown model type: {checkpoint['model_state']['modelType']}")
 	except KeyError as e:
 		e.add_note(f"Missing key in model state dict, is the saved file from a previous version of the code?")
 		raise e
@@ -592,9 +636,9 @@ def parseModelArchitecture(
 		raise ValueError(f"A model trained only to predict the start velocity must have a left offset of 0 and a right offset of 99")
 	model.load_state_dict(checkpoint["model_state"])
 	if has_simple_rule_pred_head:
-		UV.SELECTED_LABELS = None
-		UV.TRUE_LABEL_VECTOR_SIZE = Constants.DEFAULT_LABEL_SIZE
 		if is_for_test:
+			UV.SELECTED_LABELS = None
+			UV.TRUE_LABEL_VECTOR_SIZE = Constants.DEFAULT_LABEL_SIZE
 			lossFunction = LossFunction(
 				UV.TRUE_LABEL_VECTOR_SIZE,
 				device=device,
@@ -606,7 +650,7 @@ def parseModelArchitecture(
 				beta=0.0
 				)
 		else:
-			lossFunction = StartVelOnlyLoss(device=device, dtype=floatType, lambda_1=Constants.STARTVELLOSS_LAMBDA1, lambda_2=Constants.STARTVELLOSS_LAMBDA2, lambda_3=Constants.STARTVELLOSS_LAMBDA3, lambda_4=Constants.STARTVELLOSS_LAMBDA4, left_offset=0, right_offset=99)
+			lossFunction = StartVelOnlyLoss(device=device, dtype=floatType, lambda_1=Constants.STARTVELLOSS_LAMBDA1, lambda_2=Constants.STARTVELLOSS_LAMBDA2, lambda_3=Constants.STARTVELLOSS_LAMBDA3, lambda_4=Constants.STARTVELLOSS_LAMBDA4, left_offset=0, right_offset=model.nbInstrPerSample - 1)
 	else:
 		try:
 			lossFunction = LossFunction(
@@ -625,11 +669,15 @@ def parseModelArchitecture(
 			raise e
 	try:
 		if checkpoint["selected_inputs"] != UV.SELECTED_INPUTS:
-			raise WrongVectorUpdates(f"The given model was trained using a different state of selected input vector values. Expected: {checkpoint['selected_inputs']}, but currently: {UV.SELECTED_INPUTS}.")
+			warn(f"The given model was trained using a different state of selected input vector values. Expected: {checkpoint['selected_inputs']}, but currently: {UV.SELECTED_INPUTS}.", WrongVectorUpdates)
+			UV.SELECTED_INPUTS = checkpoint["selected_inputs"]
 		if not has_simple_rule_pred_head and (checkpoint["selected_labels"] != UV.SELECTED_LABELS):
-			raise WrongVectorUpdates(f"The given model was trained using a different state of selected label vector values. Expected: {checkpoint['selected_labels']}, but currently: {UV.SELECTED_LABELS}.")
+			warn(f"The given model was trained using a different state of selected label vector values. Expected: {checkpoint['selected_labels']}, but currently: {UV.SELECTED_LABELS}.", WrongVectorUpdates)
+			UV.SELECTED_LABELS = checkpoint["selected_labels"]
 		if checkpoint["updating_functions"] != [f.__name__ for f in UV.UPDATING_FUNCTIONS]:
-			raise WrongVectorUpdates(f"The given model was trained using a different state of selected label vector values. Expected: {checkpoint['updating_functions']}, but currently: {[f.__name__ for f in UV.UPDATING_FUNCTIONS]}.")
+			warn(f"The given model was trained using a different state of selected label vector values. Expected: {checkpoint['updating_functions']}, but currently: {[f.__name__ for f in UV.UPDATING_FUNCTIONS]}.", WrongVectorUpdates)
+			__UV_functions = {name: obj for name, obj in UV.__dict__.items() if isfunction(obj) and not name.startswith("__") and not name == "validateUpdatedVectors"}
+			UV.UPDATING_FUNCTIONS = [__UV_functions[name] for name in checkpoint["updating_functions"] if name in __UV_functions.keys()]
 	except KeyError as e:
 		e.add_note(f"Missing key in model state dict, is the saved file from a previous version of the code?")
 		raise e
@@ -737,7 +785,7 @@ def frange(start: float, stop: float, step: float, n: int = None) -> Generator[f
 	else:
 		raise ValueError("Step value is not compatible with the start and stop values.")
 
-def insertSearchInList[T](tab: list[T], elem: T) -> int:
+def insertSearchInList(tab: list, elem) -> int:
 	"""
 	Returns the index `i` so that `tab[i] <= elem < tab[i + 1]`, or `tab[i] <= elem` if `i` is the last index of `tab`.
 

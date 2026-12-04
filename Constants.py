@@ -1,5 +1,5 @@
 import random
-from torch import nn
+from math import pi
 
 # Default values
 
@@ -46,6 +46,10 @@ Default ML training stop condiction (number of epochs without progress needed to
 DEFAULT_MODEL_FOLDER = "./models"
 """
 Default output folder, to save the models' parameters after training.
+"""
+DEFAULT_LOSS_FOLDER = "./loss"
+"""
+Default loss folder, to save the models' loss CSV after training.
 """
 DEFAULT_LEARNING_RATE = 0.0001 # Use 0.0001 for small and medium model, use 0.00005 for large model
 """
@@ -119,6 +123,26 @@ DEFAULT_FCC_LAYERS = [DEFAULT_FCC_SUBWINDOW * DEFAULT_INPUT_SIZE, DEFAULT_FCC_SU
 """
 Default fully connected models linear layer input and output shapes.
 """
+DEFAULT_PATCH_LENGTH = 16
+"""
+Default PatchTST models patch lengths.
+"""
+DEFAULT_STRIDE = 8
+"""
+Default PatchTST models patch strides.
+"""
+DEFAULT_D_STATE = 64
+"""
+Default Mamba d state.
+"""
+DEFAULT_D_CONV = 4
+"""
+Defailt Mamba d conv.
+"""
+DEFAULT_EXPAND = 2
+"""
+Default Mamba expand.
+"""
 
 RANDOM_SEED = 12345 # Seed for pseudo random
 """
@@ -183,6 +207,39 @@ LINEAR_DICT = {
 }
 """
 Linear Regression model's required architecture parameters, and their default values. Used for model parsing from file.
+"""
+
+MAMBA_DICT = {
+    "instrPerSample": DEFAULT_SAMPLE_SIZE,
+    "inputVectorSize": DEFAULT_INPUT_SIZE,
+    "labelVectorSize": DEFAULT_LABEL_SIZE,
+    "leftOffset": DEFAULT_LEFT_OFFSET,
+    "rightOffset": DEFAULT_RIGHT_OFFSET,
+    "embedDim": DEFAULT_EMBED_DIM,
+    "nbLayer": DEFAULT_LAYER_COUNT,
+    "dState": DEFAULT_D_STATE,
+    "dConv": DEFAULT_D_CONV,
+    "expand": DEFAULT_EXPAND
+}
+"""
+Mamba model's required architecture parameters, and their default values. Used for model parsing from file.
+"""
+
+PATCHTST_DICT = {
+    "instrPerSample": DEFAULT_SAMPLE_SIZE,
+    "inputVectorSize": DEFAULT_INPUT_SIZE,
+    "labelVectorSize": DEFAULT_LABEL_SIZE,
+    "leftOffset": DEFAULT_LEFT_OFFSET,
+    "rightOffset": DEFAULT_RIGHT_OFFSET,
+    "embedDim": DEFAULT_EMBED_DIM,
+    "headCount": DEFAULT_NB_HEAD,
+    "fForwardDim": DEFAULT_FEEDF_DIM,
+    "nbLayer": DEFAULT_LAYER_COUNT,
+    "patchLengths": DEFAULT_PATCH_LENGTH,
+    "stride": DEFAULT_STRIDE
+}
+"""
+PatchTST model's required architecture parameters, and their default values. Used for model parsing from file.
 """
 
 DEFAULT_LABEL_MEAN_VALUES = [
@@ -327,4 +384,29 @@ Default acceleration for E only moves.
 DEFAULT_MINIMUM_CRUISE_RATIO = 0.5
 """
 Default minimum cruise ratio.
+"""
+
+DEFAULT_PRINTER_MAX_X = 350
+"""
+Default printer maximal X coordinate.
+"""
+
+DEFAULT_PRINTER_MAX_Y = 350
+"""
+Default printer maximal X coordinate.
+"""
+
+DEFAULT_PRINTER_MAX_Z = 300
+"""
+Default printer maximal X coordinate.
+"""
+
+PRINTER_KIN_ANGLE_OFFSET = pi / 4
+"""
+Default angle processing offset (for the G-code orentation optimization script), set to PI/4 for coreXY printers, and to 0 for cartesian printers.
+"""
+
+PLACEHOLDER_ROTATION = None
+"""
+Placeholder value, used only by the `findFastestGcodeRotation.py` script
 """

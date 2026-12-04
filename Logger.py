@@ -193,7 +193,8 @@ class Logger:
 		"""
 		if nbLines < 1:
 			nbLines = 1
-		self.__printMessage(None, f"{'\n' * (nbLines - 1)}", None, None, None, verbose_level)
+		newlines = "\n" * (nbLines - 1)
+		self.__printMessage(None, newlines, None, None, None, verbose_level)
 	
 	def critical(self, message: str, exit_code: int = 1, err: BaseException = None) -> None:
 		"""
