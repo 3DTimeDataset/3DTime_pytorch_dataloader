@@ -82,17 +82,20 @@ def main() -> None:
     if args.exclude is not None:
         if args.exclude not in csv.columns:
             log.error(f"Could not find a column with name '{args.exclude}' in CSV file(s)", 1)
-        __valueType = csv[args.exclude].dtype
-        values = np.array(args.e_values, dtype=__valueType)
+        values = np.array(args.e_values)
         csv: pd.DataFrame = csv[~csv[args.exclude].isin(values)]
     if args.include is not None:
         if args.include not in csv.columns:
             log.error(f"Could not find a column with name '{args.include}' in CSV file(s)", 1)
-        __valueType = csv[args.include].dtype
-        values = np.array(args.i_values, dtype=__valueType)
+        values = np.array(args.i_values)
         csv: pd.DataFrame = csv[csv[args.include].isin(values)]
 
     main_stat = args.x
+
+    try:
+        _ = csv[main_stat]
+    except KeyError:
+        log.error(f"Could not find a column named '{main_stat}' in the provided data file(s). Available columns are:\n{f'\n'.join(csv.columns.to_list())}", 1)
 
     nb_rows = csv.shape[0]
     log.info(f"Total number of rows: {nb_rows}")
@@ -113,9 +116,9 @@ def main() -> None:
             except KeyError:
                 log.error(f"Could not find a column named '{y}' in the provided data file(s).", 1)
     
-    log.info(f"Total value of {main_stat}: {csv[main_stat].sum()}, with a mean of {csv[main_stat].mean()}")
-    log.info(f"Mean absolute value of {main_stat}: {csv[main_stat].abs().mean()}")
-    log.info(f"Min value of {main_stat}: {csv[main_stat].min()}, and max value: {csv[main_stat].max()}")
+    log.info(f"Total value of {main_stat}: {csv[main_stat].sum():.3f}, with a mean of {csv[main_stat].mean():.5f} and a standard deviation of {csv[main_stat].std():.5f}")
+    log.info(f"Mean absolute value of {main_stat}: {csv[main_stat].abs().mean():.3f}")
+    log.info(f"Min value of {main_stat}: {csv[main_stat].min():.3f}, and max value: {csv[main_stat].max():.3f}")
     log.info(f"Two minimums:\n\n{csv.nsmallest(2, main_stat)}\n")
     log.info(f"Two maximums:\n\n{csv.nlargest(2, main_stat)}\n")
     second_column = args.y

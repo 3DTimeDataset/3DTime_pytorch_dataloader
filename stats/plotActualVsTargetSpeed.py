@@ -63,13 +63,13 @@ def main() -> None:
     else:
         model = None
 
-    if UV.SELECTED_LABELS is not None:
-        log.error(f"In order to use this script, all label values must be retained (aka `SELECTED_LABELS` in `UpdateVectors.py` must be `None`)", 1)
+    #if UV.SELECTED_LABELS is not None:
+    #    log.error(f"In order to use this script, all label values must be retained (aka `SELECTED_LABELS` in `UpdateVectors.py` must be `None`)", 1)
 
     if model is None:
-        dataset = VectorDataset(args.dataset_path, Constants.DEFAULT_SAMPLE_SIZE, Constants.DEFAULT_INPUT_SIZE, Constants.DEFAULT_LABEL_SIZE, Constants.DEFAULT_LEFT_OFFSET, Constants.DEFAULT_RIGHT_OFFSET, device, log=log, masked_inputs=UV.SELECTED_INPUTS, masked_labels=UV.SELECTED_LABELS, append_input_vectors=UV.UPDATING_FUNCTIONS)
+        dataset = VectorDataset(args.dataset_path, Constants.DEFAULT_SAMPLE_SIZE, Constants.DEFAULT_INPUT_SIZE, Constants.DEFAULT_LABEL_SIZE, Constants.DEFAULT_LEFT_OFFSET, Constants.DEFAULT_RIGHT_OFFSET, device, log=log, masked_inputs=UV.SELECTED_INPUTS, masked_labels=UV.SELECTED_LABELS, append_input_vectors=UV.UPDATING_FUNCTIONS, includeUnchangedVectors=True)
     else:
-        dataset = VectorDataset(args.dataset_path, model.input_size[0], Constants.DEFAULT_INPUT_SIZE, Constants.DEFAULT_LABEL_SIZE, model.left_offset, model.right_offset, device, log=log, masked_inputs=UV.SELECTED_INPUTS, masked_labels=UV.SELECTED_LABELS, append_input_vectors=UV.UPDATING_FUNCTIONS)
+        dataset = VectorDataset(args.dataset_path, model.input_size[0], Constants.DEFAULT_INPUT_SIZE, Constants.DEFAULT_LABEL_SIZE, model.left_offset, model.right_offset, device, log=log, masked_inputs=UV.SELECTED_INPUTS, masked_labels=UV.SELECTED_LABELS, append_input_vectors=UV.UPDATING_FUNCTIONS, includeUnchangedVectors=True)
 
     dataset.summary()
 
@@ -88,7 +88,7 @@ def main() -> None:
     while nb_instr < args.n:
         sample = dataset[sample_id]
         inputs = sample[0]
-        labels = sample[1]
+        labels = sample[3]
         if model is not None:
             prediction: torch.Tensor = model(sample[0].unsqueeze(0)).squeeze()
             if model.trained_on_log_target and not (hasattr(model, "simple_rule_head") and model.simple_rule_head):
@@ -97,6 +97,8 @@ def main() -> None:
                 inputs = inputs.unsqueeze(0)
                 labels = labels.unsqueeze(0)
                 prediction = prediction.unsqueeze(0)
+            if model.output_size[-1] == 1:
+                prediction = prediction.unsqueeze(-1)
         if nb_instr == 0:
             nb_instr += (dataset.right_offset - dataset.left_offset) - start_id_in_sample
             if nb_instr >= args.n:
@@ -152,16 +154,18 @@ def main() -> None:
         target_times.append(current_time)
 
         if model is not None:
-            prediction = concat_predictions[i]
-            model_accel_time = prediction[4].item()
-            model_cruise_time = prediction[5].item()
-            model_decel_time = prediction[6].item()
-            model_start_speed = prediction[1].item()
-            model_cruise_speed = prediction[2].item()
-            model_end_speed = prediction[3].item()
-            model_times.extend([current_time, current_time + model_accel_time, current_time + model_accel_time + model_cruise_time, current_time + model_accel_time + model_cruise_time + model_decel_time, nan])
-            model_speeds.extend([model_start_speed, model_cruise_speed, model_cruise_speed, model_end_speed, nan])
-            #plt.axvline(x = current_time + prediction[0].item(), color='orange', linestyle=':')
+            if model.output_size[-1] == 7:
+                prediction = concat_predictions[i]
+                model_accel_time = prediction[4].item()
+                model_cruise_time = prediction[5].item()
+                model_decel_time = prediction[6].item()
+                model_start_speed = prediction[1].item()
+                model_cruise_speed = prediction[2].item()
+                model_end_speed = prediction[3].item()
+                model_times.extend([current_time, current_time + model_accel_time, current_time + model_accel_time + model_cruise_time, current_time + model_accel_time + model_cruise_time + model_decel_time, nan])
+                model_speeds.extend([model_start_speed, model_cruise_speed, model_cruise_speed, model_end_speed, nan])
+            else:
+                plt.axvline(x = current_time + prediction[0].item(), color='orange', linestyle=':', linewidth=3.0, label="Model predictions" if i == 0 else None)
 
         if accel_time > 0:
             t_accel = torch.linspace(0, accel_time, steps=10)
@@ -183,12 +187,12 @@ def main() -> None:
             current_time += decel_time
         target_times.append(current_time)
         target_times.append(nan)
-        plt.axvline(x = current_time, color='gray')
+        plt.axvline(x = current_time, color='gray', label="Instruction separations" if i == 0 else None)
 
     plt.plot(target_times, target_speeds, 'r--', label="Target Speed (F)")
     plt.plot(label_times, label_speeds, label="Actual Speed")
-    if model is not None:
-        plt.plot(model_times, model_speeds, linestyle='-.', label="Model predictions")
+    if model is not None and model.output_size[-1] == 7:
+            plt.plot(model_times, model_speeds, linestyle='-.', label="Model predictions", linewidth=3.0)
     plt.xlabel("Time (s)")
     plt.ylabel("Speed (mm/s)")
     plt.legend()

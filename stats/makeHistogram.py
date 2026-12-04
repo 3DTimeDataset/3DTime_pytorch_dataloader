@@ -5,7 +5,7 @@ try:
 except:
     sys.path.insert(0,"..")
     import Logger, Utils
-log = Logger.Logger()
+log = Logger.Logger(verbose_level=1)
 import os
 import glob
 import argparse
@@ -70,7 +70,7 @@ def main() -> None:
     all_dataframes.extend([pd.read_excel(f) for f in excel_files])
     csv = pd.concat(all_dataframes, ignore_index=True)
 
-    main_stat = args.x
+    main_stat: str = args.x
 
     try:
         _ = csv[main_stat]
@@ -86,27 +86,32 @@ def main() -> None:
         log.warning(f"Dropped {nb_rows - csv.shape[0]} rows because of NaN values.")
 
     #csv = csv[csv["Segment Type"] != "UNKNOWN"]
-    
-    log.info(f"Total value of {main_stat}: {csv[main_stat].sum()}, with a mean of {csv[main_stat].mean()}")
-    log.info(f"Mean absolute value of {main_stat}: {csv[main_stat].abs().mean()}")
-    minValue = csv[main_stat].min()
-    maxValue = csv[main_stat].max()
-    log.info(f"Min value of {main_stat}: {minValue}, and max value: {maxValue}")
 
-    bin_width = (maxValue - minValue) / args.n
-    values = csv[main_stat].to_numpy()
-    bins = np.arange(minValue, maxValue + bin_width, bin_width)
-    bars, _ = np.histogram(values, bins=bins)
-    bin_centers = (bins[:-1] + bins[1:]) / 2.0
+    fig, axs = plt.subplots(figsize=(7, 5))
+    if pd.api.types.is_numeric_dtype(csv[main_stat]):
+        log.info(f"Total value of {main_stat}: {csv[main_stat].sum()}, with a mean of {csv[main_stat].mean()}")
+        log.info(f"Mean absolute value of {main_stat}: {csv[main_stat].abs().mean()}")
+        minValue = csv[main_stat].min()
+        maxValue = csv[main_stat].max()
+        log.info(f"Min value of {main_stat}: {minValue}, and max value: {maxValue}")
 
-    fig, axs = plt.subplots(figsize=(6, 4))
-    axs.bar(bin_centers, bars, width=bin_width * 0.9, edgecolor="black", align="center")
+        bin_width = (maxValue - minValue) / args.n
+        values = csv[main_stat].to_numpy()
+        bins = np.arange(minValue, maxValue + bin_width, bin_width)
+        bars, _ = np.histogram(values, bins=bins)
+        bin_centers = (bins[:-1] + bins[1:]) / 2.0
+
+        axs.bar(bin_centers, bars, width=bin_width * 0.9, edgecolor="black", align="center")
+        if not args.linear:
+            plt.yscale("log")
+    else:
+        counts = csv[main_stat].value_counts()
+        axs.bar(counts.index.astype(str), counts.values, edgecolor="black")
+        plt.setp(axs.get_xticklabels(), rotation=45, ha="right")
     axs.set_xlabel(main_stat if args.xname is None else args.xname)
     axs.set_ylabel("Frequency count")
     axs.grid(True)
     axs.set_title(args.title)
-    if not args.linear:
-        plt.yscale("log")
     fig.tight_layout(pad=0)
     
     if args.save_fig is not None:

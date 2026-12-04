@@ -153,6 +153,11 @@ def main() -> None:
     if args.justsegtypes is not None and ((UV.SELECTED_INPUTS is not None) and (8 not in UV.SELECTED_INPUTS)):
         log.error(f"This script requires the input vectors to contain the information of the segment type for each instruction. Aka either `UV.SELECTED_INPUTS` in `UpdateVectors.py` is set to `None`, or it must contain the value `8`. Currently it is set to {UV.SELECTED_INPUTS}.", 1)
 
+    try:
+        is_target_speed = args.i is not None and (args.i == (6 if UV.SELECTED_INPUTS is None else UV.SELECTED_INPUTS.index(6)))
+    except:
+        is_target_speed = False
+
     start_time = time.time()
     if model is None:
         dataset = VectorDataset(args.dataset_path, 500, Constants.DEFAULT_INPUT_SIZE, Constants.DEFAULT_LABEL_SIZE, 0, 500, device, log=log,
@@ -204,7 +209,7 @@ def main() -> None:
         if args.p is not None:
             with torch.no_grad():
                 preds = model(inputs)
-            if model.trained_on_log_target and (hasattr(model, "simple_rule_head") and model.simple_rule_head):
+            if model.trained_on_log_target and (hasattr(model, "simple_rule_head") and not model.simple_rule_head):
                 preds = torch.exp(preds) - Constants.DEFAULT_LOG_NORM_EPSILON
 
         # Sort out null vectors filled with zeros for end of samples
@@ -254,6 +259,9 @@ def main() -> None:
             if args.p is not None:
                 e.add_note(f"preds shape: {preds.shape}")
             raise e
+
+        if is_target_speed:
+            data = data / 60
 
         below_min = data < actual_min
         data = data[below_min.logical_not()]
@@ -333,7 +341,10 @@ def main() -> None:
     #log.emptyLines()
     #log.title(f"Number of instructions per range:\n{'\n'.join([f'- [{ranges[i]} ; {ranges[i + 1]}[ = {frequencies[i].item()}' for i in range(len(ranges) - 1)])}\n")
 
-    plt.figure(figsize=(4.5, 3))
+    font = {'size'   : 12}
+    plt.rc('font', **font)
+
+    plt.figure(figsize=(6, 3))# 6, 3 too much, but shape good
     plt.bar(bar_positions, frequencies.cpu().numpy()[:-1], width=widths, edgecolor='black', align='center')
     if args.lindata:
         plt.xlabel(args.x)
