@@ -1,10 +1,10 @@
 [comment]: <> (This README file was generated on 2026-05-05 by Niels Cobat.)
 
-[comment]: <> (Last updated: [2026-05-06].)
+[comment]: <> (Last updated: [2026-12-04].)
  
 # 3DTime Dataset
 
-We present 3DTime, the first public large-scale dataset for predicting the duration of 3D printing instructions. It comprises 99,005 multivariate time series, each representing a sequence of G-code instructions annotated with execution durations, totaling more than 12 years of print. The dataset introduces several modeling challenges: long sequences (on average 79,934 instructions, up to 27 million), multi-input multi-target annotations, and strong contextual dependencies, where instruction durations depend on both past and future operations. These properties make 3DTime a relevant benchmark for long-context and sequence-to-sequence time-series modeling.
+We present 3DTime, the first dataset specifically designed to predict the duration of 3D-printing instructions. This dataset bridges the Machine Learning and 3D-printing communities: it supports the development of more versatile multivariate time-series models and fosters the emergence of fast, instruction-level duration prediction models. 3DTime comprises 99,005 multivariate time-series, each representing a sequence of printer instructions along with their durations. In addition to the dataset, we provide an in-depth analysis of its properties and establish strong baselines for print duration prediction by benchmarking three recent ML time-series architectures, with a MAPE of 0.54%.
 
 ## Croissant metadata file and automatic loading
 
@@ -19,15 +19,9 @@ dataset = load_dataset("3DTimeDataset/3DTime")
 
 Which will load the dataset G-code level data (such as file names, file sizes, slice time, print time, etc).
 
-IMPORTANT NOTE FOR REVIEWERS:
-
-For now, this metadata loading regards only the smaller version of the dataset (aka the loaded CSV contains 82 rows instead of 99,005). The full dataset, and its corresponding metadata, is still available via the dataset private link in the submission.
-
-We guarantee to make the full dataset public, and to change this metadata automatic loading to the full dataset, upon acceptance.
-
 ## Dataset download access
 
-Full dataset download link (NOTE FOR REVIEWERS: this DOI link will be made accessible upon acceptance, in the meantime, the OpenReview submission contains an equivalent private link):
+Full dataset download link (NOTE FOR REVIEWERS: this DOI link will be made accessible upon acceptance, in the meantime, the submitted paper contains a private link to the full dataset):
 
 > Masked for review
 
@@ -37,7 +31,7 @@ Small, easy to manipulate, version of the dataset:
 
 ## Code base
 
-This repository contains the code base of the 3DTime dataset, currently under review for NeurIPS Datasets and Benchmarks 2026. It includes files used to generate the dataset, scripts to train and test the presented ML models, and statistical scripts for various data analysis.
+This repository contains the code base of the 3DTime dataset. It includes files used to generate the dataset, scripts to train and test the presented ML models, and statistical scripts for various data analysis.
 
 It is organized as follows:
 - `datasetGeneration`: includes files used for the dataset generation, such as slicing and annotation scripts
@@ -45,6 +39,7 @@ It is organized as follows:
 - `stats`: contains numerous statistical analysis scripts, both for the dataset itself, and for result files of ML scripts
 - `templates`: placeholder files used for the dataset generation. Also includes the list of default slicing parameters, and the printer configuration files
 - The `environment.yml` file contains all python dependencies required for all scripts
+ + The `mamba.yml` file contains the python dependencies required for the Mamba architectures, as the latter requires specific CUDA compilation for its execution. We note that the Mamba official Git repository does not contain code for CPU execution of the Mamba layers.
 - Other scripts at the root: common python functions, classes, and constants, used by other scripts
 
 ## How to use the dataset for a new script
