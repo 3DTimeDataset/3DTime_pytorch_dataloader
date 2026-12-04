@@ -44,8 +44,8 @@ if [[ ! -d $1 ]]; then
     echo -e "[ERROR] The provided input folder does not exist." >&2
     exit 1
 fi
-if [[ ! -f $HOME/timeklip/bin/timeklip ]]; then
-    echo -e "[ERROR] Could not find the TimeKlip executable in '$HOME/timeklip/bin/timeklip'." >&2
+if [[ ! -f $HOME/timeklip/timeklip ]]; then
+    echo -e "[ERROR] Could not find the TimeKlip executable in '$HOME/timekliptimeklip'." >&2
     exit 1
 fi
 TK_PATH="$(dirname -- $HOME/timeklip/bin/timeklip)"
@@ -95,7 +95,7 @@ annotateOne() {
     # Actual TimeKlip call, and processing time measurment
     start_single=$(date +%s.%N)
     # Actual TimeKlip execution
-    $HOME/timeklip/bin/timeklip -k 13 -d $klipper_dict -c $printer_config -i $gcode_file -o $outputPath > $tmpfilename.txt 2>&1
+    $HOME/timeklip/timeklip -k 13 -d $klipper_dict -c $printer_config -i $gcode_file -o $outputPath > $tmpfilename.txt 2>&1
     success=$?
     end_single=$(date +%s.%N)
     processing_single=$(echo "$end_single - $start_single" | bc)

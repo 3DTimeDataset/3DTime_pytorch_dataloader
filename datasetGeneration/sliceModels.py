@@ -1,3 +1,8 @@
+"""
+Example command:
+
+python -u sliceModels.py --templates ../templates/ --slice-params ./dataParamFiles/Voron24_PrusaSlicer.ini --slice-section paperDistribution --metadata-file /run/media/ncobat/LaCie/data/sliced/metadata_sub7.csv --failed-folder /run/media/ncobat/LaCie/data/failed/7/ --input-folder /run/media/ncobat/LaCie/data/STLs/STLs_7/ --output-folder /run/media/ncobat/LaCie/data/sliced/7/ --previousslices 30000 > /run/media/ncobat/LaCie/data/sliced/dataset_slicing_7_log.txt 2>&1 &
+"""
 import sys
 import os
 import argparse
@@ -12,10 +17,15 @@ import time
 import numpy as np
 import trimesh
 from typing import Any
+from glob import glob
 
-sys.path.insert(0,"..")
-import Logger
-import Utils
+try:
+    import Logger
+    from Utils import get_next_versioned_filename, format_time
+except:
+    sys.path.insert(0,"..")
+    import Logger
+    from Utils import get_next_versioned_filename, format_time
 log = Logger.Logger(verbose_level=2)
 
 def arguments(parser: argparse.ArgumentParser) -> None:
@@ -235,16 +245,6 @@ def main() -> None:
 
     dummyRandoms(args.previousslices)
 
-    material_ini_files = {}
-    for root, _, files in os.walk(os.path.join(args.templates, "materials/")):
-        for file in files:
-            if file.endswith(".ini"):
-                material_ini_files[os.path.splitext(file)[0]] = os.path.join(root, file)
-    if len(material_ini_files.keys()) == 0:
-        log.warning(f"Could not find any material INI file in the template folder.")
-    else:
-        log.info(f"Found the following material config files in the template directory:\n{'\n'.join(material_ini_files.values())}")
-
     data_param = configparser.ConfigParser(interpolation=None)
     data_param.optionxform=str
     data_param.read(f"{args.slice_params}")
@@ -265,21 +265,61 @@ def main() -> None:
     except BaseException as e:
         log.error(f"Could not find a bounding box specification in file {args.slice_params}, it should be in section 'printer', in field 'bounding_box', using the following syntax: \"bounding_box = maxX,maxY,maxZ\". Note that this bounding box should be slightly smaller than the printer size, to allow the slicer to generate a skirt.", 1, e)
 
+    material_ini_files = {}
+    try:
+        for root, _, files in os.walk(os.path.join(args.templates, "materials", f"{printer_name}/")):
+            for file in files:
+                if file.endswith(".ini"):
+                    material_ini_files[os.path.splitext(file)[0]] = os.path.join(root, file)
+    except BaseException:
+        pass
+    if len(material_ini_files.keys()) == 0:
+        log.warning(f"Could not find any material INI file in the template folder.")
+    else:
+        log.info(f"Found the following material config files in the template directory:\n{'\n'.join(material_ini_files.values())}")
+
     if args.slice_section is not None and args.slice_section not in sections:
         log.error(f"Could not find the given optionnal slicing parameter section \"{args.slice_section}\" in the {args.slice_params} file.", 1)
 
     header_footer_file = os.path.join(args.templates, "prusaPrintHeadersFooters/", f"{printer_name}.ini")
-    default_slicing_param_file = os.path.join(args.templates, f"{printer_name}/", "PrusaConfig.ini")
-    printer_cfg_file = os.path.join(args.templates, f"{printer_name}/", f"{printer_name}.cfg")
-    printer_klipper_dict_file = os.path.join(args.templates, f"{printer_name}/", f"{printer_name}_klipper.dict")
     if not os.path.isfile(header_footer_file):
-        log.error(f"Could not find a G-code header footer file for printer {printer_name}, in the template folder: {args.templates}/prusaPrintHeadersFooters/", 1)
+        pattern = f"{args.templates}/**/HeadersFooters.ini"
+        header_footer_file = glob(pattern, recursive=True)
+        if not (0 < len(header_footer_file) < 2):
+            log.warning(f"Found {len(header_footer_file)} potential header/footer file for the given printer inside the {args.templates} folder, instead of 1.")
+            header_footer_file = None
+        else:
+            header_footer_file = header_footer_file[0]
+
+    default_slicing_param_file = os.path.join(args.templates, f"{printer_name}/", "PrusaConfig.ini")
     if not os.path.isfile(default_slicing_param_file):
-        log.error(f"Could not find a Prusa slicer slicing configuration file for printer {printer_name}, in the template folder: {args.templates}", 1)
+        pattern = f"{args.templates}/**/*.ini"
+        default_slicing_param_file = glob(pattern, recursive=True)
+        if not (0 < len(default_slicing_param_file) < 2):
+            log.warning(f"Found {len(default_slicing_param_file)} potential slicing param file for the given printer inside the {args.templates} folder, instead of 1.")
+            default_slicing_param_file = None
+        else:
+            default_slicing_param_file = default_slicing_param_file[0]
+
+    printer_cfg_file = os.path.join(args.templates, f"{printer_name}/", f"{printer_name}.cfg")
     if not os.path.isfile(printer_cfg_file):
-        log.error(f"Could not find a Klipper configuration file for printer {printer_name}, in the template folder: {args.templates}", 1)
+        pattern = f"{args.templates}/**/*.cfg"
+        printer_cfg_file = glob(pattern, recursive=True)
+        if not (0 < len(printer_cfg_file) < 2):
+            log.warning(f"Found {len(printer_cfg_file)} potential printer config file for the given printer inside the {args.templates} folder, instead of 1.")
+            printer_cfg_file = None
+        else:
+            printer_cfg_file = printer_cfg_file[0]
+
+    printer_klipper_dict_file = os.path.join(args.templates, f"{printer_name}/", f"{printer_name}_klipper.dict")
     if not os.path.isfile(printer_klipper_dict_file):
-        log.error(f"Could not find a Klipper dict file for printer {printer_name}, in the template folder: {args.templates}", 1)
+        pattern = f"{args.templates}/**/*klipper.dict"
+        printer_klipper_dict_file = glob(pattern, recursive=True)
+        if not (0 < len(printer_klipper_dict_file) < 2):
+            log.warning(f"Found {len(printer_klipper_dict_file)} potential klipper dict file for the given printer inside the {args.templates} folder, instead of 1.")
+            printer_klipper_dict_file = None
+        else:
+            printer_klipper_dict_file = printer_klipper_dict_file[0]
 
     if os.path.isdir(args.metadata_file):
         log.error(f"The provided metadata file path ({args.metadata_file}) should be a file path and not a directory.", 1)
@@ -290,7 +330,7 @@ def main() -> None:
     path, _ = os.path.split(args.metadata_file)
     if not os.path.isdir(path):
         os.makedirs(path, exist_ok=True)
-    metadata_file_path = Utils.get_next_versioned_filename(args.metadata_file)
+    metadata_file_path = get_next_versioned_filename(args.metadata_file)
     if not os.path.isdir(args.failed_folder):
         os.makedirs(args.failed_folder)
     os.makedirs(os.path.join(args.failed_folder, "meshes/"), exist_ok=True)
@@ -416,7 +456,11 @@ def main() -> None:
 
             flags = [os.path.expanduser("~/bin/PrusaSlicer/build/src/prusa-slicer")]
             flags.extend(always_there_flags)
-            flags.extend(["--export-gcode", "-o", f"{output_file}", "--load", default_slicing_param_file, "--load", header_footer_file])
+            flags.extend(["--export-gcode", "-o", f"{output_file}"])
+            if default_slicing_param_file is not None:
+                flags.extend(["--load", default_slicing_param_file])
+            if header_footer_file is not None:
+                flags.extend(["--load", header_footer_file])
 
             # Slicing parameter flag parsing from config file
             __dont_add = False
@@ -664,10 +708,11 @@ def main() -> None:
 
     log.eraseLine(verbose_level=1)
     log.info(f"Done slicing all {len(mesh_files)} files, {nb_success} with success and {nb_fails} failed.")
-    log.info(f"Took a total time of {Utils.format_time(total_time)}, and {numberTooSmall} meshes were flagged as too small.")
+    log.info(f"Took a total time of {format_time(total_time)}, and {numberTooSmall} meshes were flagged as too small.")
 
-    shutil.copy(printer_cfg_file, output_folder_path)
-    shutil.copy(printer_klipper_dict_file, output_folder_path)
+    if printer_cfg_file is not None and printer_klipper_dict_file is not None:
+        shutil.copy(printer_cfg_file, output_folder_path)
+        shutil.copy(printer_klipper_dict_file, output_folder_path)
 
     # Plotting the infill densities and infill types that were used
 
@@ -693,7 +738,7 @@ def main() -> None:
     ax2.set_ylabel("Number of sliced meshes")
     ax2.grid(True)
     fig2.tight_layout(pad=0)
-    plt.show()
+    #plt.show()
 
 if __name__ == "__main__":
     main()
